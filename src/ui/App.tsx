@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Net, SERVER_URL } from '../game/Net.js';
+import { P2PNet } from '../net/P2PNet.js';
+import type { GameLink } from '../net/Link.js';
 import { Game, type HudState } from '../game/Game.js';
 import { audio } from '../game/Audio.js';
 import { Menu, type Settings } from './Menu.js';
@@ -21,7 +23,10 @@ const EMPTY_HUD: HudState = {
 };
 
 export function App() {
-  const [net] = useState(() => new Net());
+  // With VITE_SERVER_URL set there is a dedicated authoritative server to talk
+  // to. Without one — the Vercel-only deployment — matches are hosted by a
+  // player's browser and introduced to each other by /api/signal.
+  const [net] = useState<GameLink>(() => (SERVER_URL ? new Net() : new P2PNet()));
   const [profile, setProfile] = useState<Profile | null>(null);
   const [connected, setConnected] = useState(false);
   const [online, setOnline] = useState({ rooms: 0, players: 0 });
@@ -69,10 +74,23 @@ export function App() {
       gameRef.current?.input.exitLock();
       setTimeout(() => setMatchEnd(null), 9000);
     });
-    const poll = setInterval(() => {
-      fetch(`${SERVER_URL}/api/health`).then((r) => r.json()).then((d) => setOnline({ rooms: d.rooms ?? 0, players: d.players ?? 0 })).catch(() => {});
-    }, 5000);
-    fetch(`${SERVER_URL}/api/health`).then((r) => r.json()).then((d) => setOnline({ rooms: d.rooms ?? 0, players: d.players ?? 0 })).catch(() => {});
+    const readOnline = () => {
+      if (net.kind === 'server') {
+        fetch(`${SERVER_URL}/api/health`).then((r) => r.json())
+          .then((d) => setOnline({ rooms: d.rooms ?? 0, players: d.players ?? 0 })).catch(() => {});
+      } else {
+        // peer-to-peer: the lobby directory is the only global view there is
+        // reaching the lobby directory is what "connected" means without a server
+        net.listLobbies()
+          .then((ls) => {
+            setOnline({ rooms: ls.length, players: ls.reduce((n, l) => n + l.players, 0) });
+            setConnected(true);
+          })
+          .catch(() => setConnected(false));
+      }
+    };
+    const poll = setInterval(readOnline, 5000);
+    readOnline();
     return () => {
       clearTimeout(bootTimeout);
       offStatus(); offToast(); offProfile(); offKill(); offRoom(); offEnd();
@@ -183,13 +201,12 @@ export function App() {
               <p style={{ color: 'var(--dim)', fontSize: 13.5, lineHeight: 1.75 }}>
                 Tried <b className="mono" style={{ color: 'var(--accent2)' }}>{target}</b> and got no answer.
                 <br /><br />
-                This is a multiplayer game: the client is static, but matches run on a
-                Node server that has to be hosted separately. Deploy the server, then
-                set <b className="mono">VITE_SERVER_URL</b> to its address and redeploy
-                this client. See the README for the two deployment shapes.
+                {net.kind === 'server'
+                  ? 'Matches run on a Node server hosted separately from this client. Check that it is running and that VITE_SERVER_URL points at it.'
+                  : 'Matches are hosted peer-to-peer, but /api/signal did not respond, so players cannot find each other. Check the function is deployed and that KV is configured.'}
               </p>
               <button className="btn primary" style={{ marginTop: 22 }}
-                      onClick={() => { setBootFailed(false); net.socket.connect(); setRetryTick((t) => t + 1); }}>
+                      onClick={() => { setBootFailed(false); net.reconnect(); setRetryTick((t) => t + 1); }}>
                 Retry
               </button>
             </>

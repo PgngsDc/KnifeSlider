@@ -6,6 +6,7 @@ import { Server } from 'socket.io';
 import { Matchmaker } from './Matchmaker.js';
 import * as Profiles from './Profiles.js';
 import { MODE_INFO, type GameMode, type KnifeId } from '../shared/protocol.js';
+import { handleSignal, memoryKV, upstashKV, type SignalRequest } from '../shared/signal.js';
 import type { Room } from './Room.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -32,6 +33,20 @@ app.use((req, res, next) => {
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
+});
+
+// Peer-to-peer rendezvous, so `npm run dev` exercises the same path the
+// Vercel function serves in production.
+const signalKV = process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN
+  ? upstashKV(process.env.KV_REST_API_URL, process.env.KV_REST_API_TOKEN)
+  : memoryKV();
+app.post('/api/signal', express.json({ limit: '64kb' }), async (req, res) => {
+  try {
+    res.json(await handleSignal(signalKV, req.body as SignalRequest));
+  } catch (e) {
+    console.error('[signal]', e);
+    res.status(500).json({ ok: false, error: 'signal failed' });
+  }
 });
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, ...mm.stats() }));
@@ -62,7 +77,7 @@ io.on('connection', (socket) => {
     if (s.room) { s.room.remove(socket.id, true); socket.leave(s.room.code); }
     s.room = room;
     socket.join(room.code);
-    const p = room.add(socket, s.id, s.token, s.name, s.knife);
+    const p = room.addSocket(socket, s.id, s.token, s.name, s.knife);
     socket.emit('joined', {
       room: room.state(), you: p.id, mapId: room.mapId,
       spawn: { x: p.move.pos.x, y: p.move.pos.y, z: p.move.pos.z, yaw: p.move.yaw },

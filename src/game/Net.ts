@@ -1,37 +1,15 @@
 import { io, Socket } from 'socket.io-client';
-import type {
-  GameMode, KillEvent, KnifeId, LobbyInfo, Profile, RoomState, Snapshot,
-} from '../../shared/protocol.js';
-import type { MoveInput } from '../../shared/movement.js';
+import type { GameMode, KnifeId, LobbyInfo, Profile } from '../../shared/protocol.js';
+import { Emitter, type AimMsg, type GameLink, type InputMsg, type LinkEvents } from '../net/Link.js';
 
-type Handlers = {
-  joined: (p: { room: RoomState; you: string; mapId: string; spawn: { x: number; y: number; z: number; yaw: number } }) => void;
-  roomState: (p: RoomState) => void;
-  snapshot: (p: Snapshot) => void;
-  kill: (p: KillEvent) => void;
-  youDied: (p: { by: string; respawnIn: number }) => void;
-  respawn: (p: { x: number; y: number; z: number; yaw: number }) => void;
-  damaged: (p: { amount: number; hp: number; from: string; dirX: number; dirZ: number }) => void;
-  hitConfirm: (p: { lethal: boolean; headshot: boolean; damage: number }) => void;
-  ammo: (p: { knives: number }) => void;
-  matchEnd: (p: { room: RoomState; winner: string | null }) => void;
-  profile: (p: Profile) => void;
-  toast: (p: { text: string; kind?: 'info' | 'warn' }) => void;
-  status: (p: { connected: boolean; ping: number }) => void;
-};
-
-/**
- * Where the game server lives. Same origin in local dev (Vite proxies it) and
- * for a single-process deploy; set VITE_SERVER_URL when the client is hosted
- * separately from the server, e.g. a static client on Vercel.
- */
 export const SERVER_URL: string = (import.meta.env.VITE_SERVER_URL as string | undefined)?.replace(/\/$/, '') || '';
 
-export class Net {
+export class Net implements GameLink {
+  readonly kind = 'server' as const;
   socket: Socket;
   ping = 0;
   profile: Profile | null = null;
-  private handlers: Partial<Record<keyof Handlers, Set<Function>>> = {};
+  private bus = new Emitter();
   private pingTimer?: number;
 
   constructor(url?: string) {
@@ -44,18 +22,18 @@ export class Net {
       reconnectionDelayMax: 4000,
       withCredentials: false,
     });
-    const fwd = (ev: keyof Handlers) => this.socket.on(ev as string, (p: any) => this.emit(ev, p));
+    const fwd = (ev: keyof LinkEvents) => this.socket.on(ev as string, (p: unknown) => this.bus.emitRaw(ev, p));
     (['joined', 'roomState', 'snapshot', 'kill', 'youDied', 'respawn', 'damaged', 'hitConfirm', 'ammo', 'matchEnd', 'profile', 'toast'] as const)
       .forEach(fwd);
 
     this.socket.on('connect', () => {
-      this.emit('status', { connected: true, ping: this.ping });
+      this.bus.emit('status', { connected: true, ping: this.ping });
       // re-authenticate and resume after a drop
       const token = localStorage.getItem('edge_token');
       const name = localStorage.getItem('edge_name') ?? '';
-      if (token) this.auth(name, token).then(() => this.emit('status', { connected: true, ping: this.ping }));
+      if (token) void this.auth(name, token).then(() => this.bus.emit('status', { connected: true, ping: this.ping }));
     });
-    this.socket.on('disconnect', () => this.emit('status', { connected: false, ping: this.ping }));
+    this.socket.on('disconnect', () => this.bus.emit('status', { connected: false, ping: this.ping }));
 
     this.pingTimer = window.setInterval(() => {
       const t = Date.now();
@@ -63,13 +41,7 @@ export class Net {
     }, 1500);
   }
 
-  on<K extends keyof Handlers>(ev: K, fn: Handlers[K]) {
-    (this.handlers[ev] ??= new Set()).add(fn);
-    return () => this.handlers[ev]?.delete(fn);
-  }
-  private emit<K extends keyof Handlers>(ev: K, p: Parameters<Handlers[K]>[0]) {
-    this.handlers[ev]?.forEach((fn) => (fn as any)(p));
-  }
+  on<K extends keyof LinkEvents>(ev: K, fn: LinkEvents[K]) { return this.bus.on(ev, fn); }
 
   auth(name: string, token?: string | null): Promise<Profile> {
     return new Promise((resolve) => {
@@ -100,12 +72,14 @@ export class Net {
   setKnife(knife: KnifeId) { this.socket.emit('setKnife', { knife }); }
   setSettings(p: { sens?: number; fov?: number }) { this.socket.emit('setSettings', p); }
 
-  sendInput(i: MoveInput & { x: number; y: number; z: number; vx: number; vy: number; vz: number }) {
+  sendInput(i: InputMsg) {
     this.socket.emit('input', i);
   }
-  melee(p: { seq: number; yaw: number; pitch: number }) { this.socket.emit('melee', p); }
-  throwKnife(p: { seq: number; yaw: number; pitch: number }) { this.socket.emit('throwKnife', p); }
+  melee(p: AimMsg) { this.socket.emit('melee', p); }
+  throwKnife(p: AimMsg) { this.socket.emit('throwKnife', p); }
   recall() { this.socket.emit('recall'); }
 
-  dispose() { clearInterval(this.pingTimer); this.socket.close(); }
+  reconnect() { if (!this.socket.connected) this.socket.connect(); }
+
+  dispose() { clearInterval(this.pingTimer); this.bus.clear(); this.socket.close(); }
 }

@@ -111,6 +111,27 @@ by the function's maximum duration. Two players can land on different
 instances and never see each other — matchmaking succeeds and the match is
 silently empty. Do not host the game server there.
 
+**Vercel only (peer-to-peer).** With no `VITE_SERVER_URL` set, the client runs
+in peer-to-peer mode: one player's browser hosts the match by running the same
+`RoomCore` simulation the dedicated server runs, and everyone else connects to
+it over WebRTC data channels. The only backend is `api/signal.ts`, a short
+request/response function that introduces peers — no sockets, so none of the
+WebSocket limits apply.
+
+1. Import the repo on Vercel. `vercel.json` sets the build and keeps `/api`
+   out of the SPA rewrite.
+2. Add a KV store (Vercel Marketplace → Upstash Redis) and connect it to the
+   project. It sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which the
+   function picks up automatically. Without it the lobby directory falls back
+   to process memory and only works when both players happen to hit the same
+   instance.
+3. Leave `VITE_SERVER_URL` unset.
+
+Trade-offs, stated plainly: the hosting player's browser is the authority, so
+a modified host client can cheat; players behind strict NATs may fail to
+connect, because there is no TURN relay; and when the host leaves, the match
+ends rather than migrating to another player.
+
 **Split deploy (client on Vercel, server on a process host):**
 
 1. Deploy the server anywhere that runs a container or a long-lived Node

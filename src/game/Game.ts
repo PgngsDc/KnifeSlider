@@ -9,7 +9,7 @@ import { Effects } from './Effects.js';
 import { ProjectileView, RemotePlayers } from './RemotePlayers.js';
 import { ViewModel } from './ViewModel.js';
 import { Input } from './Input.js';
-import { Net } from './Net.js';
+import type { GameLink } from '../net/Link.js';
 import { audio } from './Audio.js';
 
 export type HudState = {
@@ -23,7 +23,7 @@ export type HudState = {
 
 export type GameOptions = {
   canvas: HTMLCanvasElement;
-  net: Net;
+  net: GameLink;
   knife: KnifeId;
   sens: number;
   fov: number;
@@ -48,7 +48,7 @@ export class Game {
   projectiles: ProjectileView;
   vm: ViewModel;
   input: Input;
-  net: Net;
+  net: GameLink;
 
   private move: MoveState;
   private pending: Pending[] = [];
