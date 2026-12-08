@@ -38,6 +38,8 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [matchEnd, setMatchEnd] = useState<{ winner: string | null; room: RoomState } | null>(null);
   const [locked, setLocked] = useState(false);
+  const [bootFailed, setBootFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<Game | null>(null);
@@ -46,7 +48,11 @@ export function App() {
   /* ---------------- boot ---------------- */
   useEffect(() => {
     audio.setVolume(settings.volume);
+    // If the server never answers, say so instead of spinning forever.
+    const bootTimeout = setTimeout(() => setBootFailed(true), 7000);
     net.auth(localStorage.getItem('edge_name') ?? '').then((p) => {
+      clearTimeout(bootTimeout);
+      setBootFailed(false);
       setProfile(p);
       setSettings((s) => ({ ...s, sens: p.sens ?? s.sens, fov: p.fov ?? s.fov }));
     });
@@ -67,8 +73,12 @@ export function App() {
       fetch(`${SERVER_URL}/api/health`).then((r) => r.json()).then((d) => setOnline({ rooms: d.rooms ?? 0, players: d.players ?? 0 })).catch(() => {});
     }, 5000);
     fetch(`${SERVER_URL}/api/health`).then((r) => r.json()).then((d) => setOnline({ rooms: d.rooms ?? 0, players: d.players ?? 0 })).catch(() => {});
-    return () => { offStatus(); offToast(); offProfile(); offKill(); offRoom(); offEnd(); clearInterval(poll); };
-  }, [net]);
+    return () => {
+      clearTimeout(bootTimeout);
+      offStatus(); offToast(); offProfile(); offKill(); offRoom(); offEnd();
+      clearInterval(poll);
+    };
+  }, [net, retryTick]);
 
   /* ---------------- settings persistence ---------------- */
   useEffect(() => {
@@ -157,12 +167,33 @@ export function App() {
 
   /* ---------------- render ---------------- */
   if (!profile) {
+    const target = SERVER_URL || window.location.origin;
     return (
       <div className="loading">
-        <div style={{ textAlign: 'center' }}>
+        <div style={{ textAlign: 'center', maxWidth: 560, padding: '0 24px' }}>
           <div className="brand" style={{ justifyContent: 'center' }}><b>EDGE</b><span>//</span></div>
-          <div className="bar"><i /></div>
-          <p style={{ color: 'var(--dim)', marginTop: 16, fontSize: 13 }}>Connecting to server…</p>
+          {!bootFailed ? (
+            <>
+              <div className="bar"><i /></div>
+              <p style={{ color: 'var(--dim)', marginTop: 16, fontSize: 13 }}>Connecting to server…</p>
+            </>
+          ) : (
+            <>
+              <h3 style={{ marginTop: 26, marginBottom: 10, fontSize: 19 }}>Can't reach the game server</h3>
+              <p style={{ color: 'var(--dim)', fontSize: 13.5, lineHeight: 1.75 }}>
+                Tried <b className="mono" style={{ color: 'var(--accent2)' }}>{target}</b> and got no answer.
+                <br /><br />
+                This is a multiplayer game: the client is static, but matches run on a
+                Node server that has to be hosted separately. Deploy the server, then
+                set <b className="mono">VITE_SERVER_URL</b> to its address and redeploy
+                this client. See the README for the two deployment shapes.
+              </p>
+              <button className="btn primary" style={{ marginTop: 22 }}
+                      onClick={() => { setBootFailed(false); net.socket.connect(); setRetryTick((t) => t + 1); }}>
+                Retry
+              </button>
+            </>
+          )}
         </div>
       </div>
     );
