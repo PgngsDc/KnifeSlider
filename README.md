@@ -1,10 +1,120 @@
-# Knife Slide
+# EDGE — browser-based 3D multiplayer knife combat
 
-A smooth one-file canvas knife-throwing game.
+A first-person knife-fighting FPS that runs in the browser. Three.js renderer,
+React UI, TypeScript throughout, Vite for the client, Node + Express +
+Socket.IO for a **server-authoritative** backend. Two people on two different
+computers connect to the same server and fight each other; there are no bots
+and no simulated opponents anywhere in the codebase.
 
-- **Slide** left/right to aim, **pull down** for power, **flick up** to throw (or press Space).
-- Stick every knife in the rotating board to clear the stage; hitting a knife already in the board ends the run.
-- Apples are +5. Consecutive sticks build a combo multiplier.
-- Each stage changes the spin pattern: constant, reversed, pendulum, pulsing, and boss stages every 5th.
+```bash
+npm install
+npm run dev          # client on :5173 (proxying to the server on :3000)
+# or a single production process:
+npm run build && npm start      # serves the built client + game server on :3000
+npm test                        # integration test: two real clients vs the server
+```
 
-Open `index.html` in a browser. No build, no dependencies.
+To play with someone else, run the server somewhere both machines can reach and
+open it in both browsers — **Create private lobby** gives a 5-character code,
+or **Find match** puts you in the fullest open lobby for that mode.
+
+## Architecture
+
+```
+shared/     code that must agree on both sides
+  constants.ts   every movement/combat tunable
+  maps.ts        map data: boxes, spawns, lighting (used for render AND collision)
+  collision.ts   grid-broadphase AABB sweep, step offset, slab raycast
+  movement.ts    the movement tick — the single source of truth
+  protocol.ts    socket event signatures, snapshots, knife catalog
+server/
+  index.ts       express + socket.io wiring, REST endpoints
+  Room.ts        authoritative simulation, combat validation, scoring, respawns
+  Matchmaker.ts  room lifecycle, public queue, private codes
+  Profiles.ts    persistent profiles and stats (JSON on disk)
+src/game/        renderer, world builder, materials, viewmodel, effects,
+                 remote-player interpolation, input, net client
+src/ui/          React menus and in-game HUD
+```
+
+### Netcode
+
+`shared/movement.ts` runs on both sides. The client predicts its own movement
+every frame and sends the input that produced it; the server runs the *same*
+function over those inputs and its result is what counts. Each snapshot carries
+the player's full authoritative movement state — position, velocity, ground
+flag, slide timer, slide cooldown, air jumps, capsule height, coyote and buffer
+timers — and the client rewinds to it and replays any unacknowledged inputs.
+Sending only position here is a classic bug: replaying inputs on a partially
+restored state double-advances the slide and jump timers and the slide dies
+early.
+
+Remote players are rendered 110 ms in the past and interpolated between
+snapshots, with mild extrapolation if the buffer starves.
+
+Anti-cheat that is actually in place and tested:
+
+- The server never trusts a client's claimed position — it is received for
+  drift measurement only and is otherwise ignored.
+- A client's `dt` is clamped against a budget of real elapsed time, so it
+  cannot claim large frame times to run faster than everyone else.
+- Horizontal and vertical speed are clamped; out-of-bounds positions are
+  rejected.
+- Melee is validated against the server's own positions: cooldown, range, a
+  70° arc and a line-of-sight raycast. Thrown knives are simulated entirely on
+  the server (gravity, world collision, body and head hit spheres).
+
+Lag compensation is deliberately minimal: melee range is extended by a small
+amount scaled to the attacker's ping, but hits are never rewound against
+historical positions.
+
+## Gameplay
+
+**Movement** — walk, sprint, crouch, slide (with a speed boost and a gentle
+decay), slide-jump that converts the slide into forward momentum, double jump
+that redirects toward your input, air strafing that rewards aiming into the
+turn, coyote time, jump buffering and a 0.6 m step offset. Camera bob, strafe
+and slide lean, landing kick and speed-driven FOV all key off the same state.
+
+**Combat** — melee slash with a backstab multiplier, a throwable knife with
+server-side projectile physics, pickup by walking over a stuck knife and a
+recall after a short delay. Five procedurally modelled knives with different
+swing speed and throw power; they are unlocked by career eliminations.
+
+**Modes** — Free For All, 1v1, 2v2, Practice; public matchmaking and private
+lobbies with join codes. Three maps: Foundry (open-roof industrial, catwalks
+and slide lanes), Dune Court (outdoor rooftops, long jumps), Vault (tight duel
+arena). Maps rotate between matches.
+
+## Rendering
+
+Everything is generated at runtime — no asset pipeline, no binary downloads.
+Materials are built from procedural canvas textures with derived normal maps,
+lit by a sun with cascaded-free shadow mapping, a hemisphere light and a PMREM
+environment so metals actually reflect. Level geometry is merged per material
+into one draw call each; scatter detail uses an instanced mesh; particles are a
+single pooled additive point cloud; the first-person knife renders in a second
+pass with its own camera so it cannot clip through walls. Sound is synthesized
+with the Web Audio API.
+
+## What is verified
+
+`npm test` runs two real socket.io clients against a running server and checks
+20 behaviours end to end: joining, team assignment, that the server moves a
+player purely from its inputs, that an out-of-range swing does nothing, that
+melee kills register in the feed and on the scoreboard, respawn, projectile
+spawning and recall, that a thrown knife damages a target, reconnecting into
+the same match, and that a client claiming a teleport does not move.
+
+## Known gaps
+
+- **No player-versus-player collision.** Players pass through each other.
+  Adding it correctly means feeding other players' positions into the shared
+  movement step and is the next thing worth doing.
+- Hit registration is not lag-compensated by rewinding to historical positions,
+  so a high-ping attacker is at a real disadvantage against a strafing target.
+- No server-side anti-cheat on aim, and profiles are identified by a
+  bearer token in `localStorage` with no real account system.
+- Profiles persist to a JSON file, which is fine for one server process and
+  not for more than one.
+- Art is procedural. It reads as a coherent style but it is not authored art.

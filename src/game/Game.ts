@@ -1,0 +1,514 @@
+import * as THREE from 'three';
+import * as C from '../../shared/constants.js';
+import { getMap } from '../../shared/maps.js';
+import { collisionFor, type CollisionWorld } from '../../shared/collision.js';
+import { createMoveState, stepMovement, type MoveInput, type MoveState } from '../../shared/movement.js';
+import type { KillEvent, KnifeId, RoomState, Snapshot } from '../../shared/protocol.js';
+import { buildWorld, type BuiltWorld } from './WorldBuilder.js';
+import { Effects } from './Effects.js';
+import { ProjectileView, RemotePlayers } from './RemotePlayers.js';
+import { ViewModel } from './ViewModel.js';
+import { Input } from './Input.js';
+import { Net } from './Net.js';
+import { audio } from './Audio.js';
+
+export type HudState = {
+  hp: number; knives: number; alive: boolean; respawnIn: number;
+  speed: number; fps: number; ping: number;
+  sliding: boolean; sprinting: boolean; airborne: boolean;
+  hitMarker: number; lethalMarker: boolean;
+  damageDir: { x: number; z: number; t: number }[];
+  locked: boolean;
+};
+
+export type GameOptions = {
+  canvas: HTMLCanvasElement;
+  net: Net;
+  knife: KnifeId;
+  sens: number;
+  fov: number;
+  quality: 'low' | 'medium' | 'high';
+  onHud: (s: HudState) => void;
+  onKill: (k: KillEvent) => void;
+  onRoom: (r: RoomState) => void;
+  onDied: (by: string) => void;
+  onLockChange: (locked: boolean) => void;
+};
+
+type Pending = { input: MoveInput; };
+
+export class Game {
+  renderer: THREE.WebGLRenderer;
+  scene = new THREE.Scene();
+  camera: THREE.PerspectiveCamera;
+  world!: BuiltWorld;
+  collision!: CollisionWorld;
+  effects: Effects;
+  remotes: RemotePlayers;
+  projectiles: ProjectileView;
+  vm: ViewModel;
+  input: Input;
+  net: Net;
+
+  private move: MoveState;
+  private pending: Pending[] = [];
+  private seq = 1;
+  private mapId = 'foundry';
+  private selfId = '';
+  private hp = C.MAX_HEALTH;
+  private alive = true;
+  private respawnAt = 0;
+  private knives = 1;
+  private running = false;
+  private raf = 0;
+  private last = performance.now();
+  private accumulator = 0;
+  private fpsSmooth = 60;
+  private hudTimer = 0;
+  private hitMarker = 0;
+  private lethalMarker = false;
+  private damageDir: { x: number; z: number; t: number }[] = [];
+  private camRoll = 0;
+  private camBobT = 0;
+  private camKick = new THREE.Vector2();
+  private baseFov: number;
+  private fovCurrent: number;
+  private landShake = 0;
+  private slideSfxCd = 0;
+  private opts: GameOptions;
+  private unsub: (() => void)[] = [];
+  private quality: GameOptions['quality'];
+  menuOpen = false;
+
+  constructor(opts: GameOptions) {
+    this.opts = opts;
+    this.net = opts.net;
+    this.quality = opts.quality;
+    this.baseFov = opts.fov;
+    this.fovCurrent = opts.fov;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: opts.canvas, antialias: opts.quality !== 'low', powerPreference: 'high-performance', stencil: false,
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, opts.quality === 'high' ? 2 : 1.25));
+    this.renderer.shadowMap.enabled = opts.quality !== 'low';
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.22;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.autoClear = false;
+
+    this.camera = new THREE.PerspectiveCamera(opts.fov, 1, 0.05, 900);
+    this.effects = new Effects(this.scene);
+    this.remotes = new RemotePlayers(this.scene);
+    this.projectiles = new ProjectileView(this.scene);
+    this.vm = new ViewModel(opts.knife, opts.fov);
+
+    this.input = new Input(opts.canvas);
+    this.input.sensitivity = opts.sens;
+    this.input.onLockChange = (l) => opts.onLockChange(l);
+
+    this.move = createMoveState({ x: 0, y: 2, z: 0 });
+    this.loadMap('foundry');
+    this.bindNet();
+    window.addEventListener('resize', this.onResize);
+    this.onResize();
+  }
+
+  /* ---------------------------- setup ---------------------------- */
+
+  private bindNet() {
+    const n = this.net;
+    this.unsub.push(
+      n.on('joined', (p) => this.applyJoin(p)),
+      n.on('roomState', (r) => {
+        this.opts.onRoom(r);
+        for (const pl of r.players) this.remotes.setMeta(pl.id, pl.name, pl.team, pl.knife);
+      }),
+      n.on('snapshot', (s) => this.onSnapshot(s)),
+      n.on('kill', (k) => {
+        this.opts.onKill(k);
+        if (k.killer === this.selfId) audio.kill();
+      }),
+      n.on('youDied', (p) => {
+        this.alive = false;
+        this.respawnAt = performance.now() + p.respawnIn * 1000;
+        this.hp = 0;
+        audio.death();
+        this.input.exitLock();
+        this.opts.onDied(p.by);
+      }),
+      n.on('respawn', (p) => {
+        this.alive = true; this.hp = C.MAX_HEALTH; this.knives = 1;
+        this.teleport(p);
+        this.vm.setEmpty(false);
+        this.vm.play('equip', 0.4);
+        if (!this.input.locked) this.input.requestLock();
+      }),
+      n.on('damaged', (p) => {
+        this.hp = p.hp;
+        this.damageDir.push({ x: p.dirX, z: p.dirZ, t: performance.now() });
+        this.camKick.x += (Math.random() - 0.5) * 0.06;
+        this.camKick.y += 0.05;
+        audio.hurt();
+      }),
+      n.on('hitConfirm', (p) => {
+        this.hitMarker = performance.now();
+        this.lethalMarker = p.lethal;
+        audio.hitmarker();
+      }),
+      n.on('ammo', (p) => {
+        const had = this.knives;
+        this.knives = p.knives;
+        this.vm.setEmpty(p.knives <= 0);
+        if (p.knives > had) audio.pickup();
+      }),
+    );
+  }
+
+  /**
+   * Applied both from the live `joined` event and replayed by the UI when the
+   * Game is constructed after that event has already arrived.
+   */
+  applyJoin(p: { room: RoomState; you: string; mapId: string; spawn: { x: number; y: number; z: number; yaw: number } }) {
+    this.selfId = p.you;
+    this.opts.onRoom(p.room);
+    if (p.mapId !== this.mapId) this.loadMap(p.mapId);
+    this.teleport(p.spawn);
+    this.alive = true;
+    this.hp = C.MAX_HEALTH;
+    for (const pl of p.room.players) this.remotes.setMeta(pl.id, pl.name, pl.team, pl.knife);
+  }
+
+  private teleport(p: { x: number; y: number; z: number; yaw: number }) {
+    this.move = createMoveState({ x: p.x, y: p.y, z: p.z }, p.yaw);
+    this.move.pitch = 0;
+    this.pending = [];
+  }
+
+  loadMap(id: string) {
+    const map = getMap(id);
+    this.mapId = id;
+    this.world?.dispose();
+    this.world = buildWorld(this.scene, map, this.renderer);
+    this.collision = collisionFor(map);
+    this.vm.setEnvironment(this.scene.environment);
+  }
+
+  setKnife(id: KnifeId) { this.vm.setKnife(id); }
+  setSens(s: number) { this.input.sensitivity = s; }
+  setFov(f: number) { this.baseFov = f; this.vm.setFov(f); }
+  setQuality(q: GameOptions['quality']) {
+    this.quality = q;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.25 : 1));
+    this.renderer.shadowMap.enabled = q !== 'low';
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  private onResize = () => {
+    const w = window.innerWidth, h = window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.vm.resize(w / h);
+    this.effects.resize(h);
+  };
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.last = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+  stop() { this.running = false; cancelAnimationFrame(this.raf); }
+
+  requestLock() { this.input.requestLock(); }
+
+  /* ---------------------------- netcode ---------------------------- */
+
+  private onSnapshot(s: Snapshot) {
+    const now = performance.now();
+    this.remotes.ingest(now, s.players, this.selfId);
+    this.projectiles.ingest(s.projectiles);
+
+    const me = s.players.find((p) => p.id === this.selfId);
+    if (me) this.hp = me.hp;
+
+    // --- reconciliation ---
+    if (s.fix && s.ack !== undefined) {
+      // drop inputs the server has already applied
+      while (this.pending.length && this.pending[0].input.seq <= s.ack) this.pending.shift();
+
+      const dx = this.move.pos.x - s.fix.x;
+      const dy = this.move.pos.y - s.fix.y;
+      const dz = this.move.pos.z - s.fix.z;
+      const err = Math.hypot(dx, dy, dz);
+
+      if (err > 0.04) {
+        // Rewind to the server's authoritative state — the FULL state, so that
+        // replayed inputs advance slide/jump timers exactly once.
+        const f = s.fix;
+        this.move.pos.x = f.x; this.move.pos.y = f.y; this.move.pos.z = f.z;
+        this.move.vel.x = f.vx; this.move.vel.y = f.vy; this.move.vel.z = f.vz;
+        this.move.onGround = f.g === 1;
+        this.move.sliding = f.sl === 1;
+        this.move.slideT = f.slT;
+        this.move.slideCd = f.slC;
+        this.move.airJumps = f.aj;
+        this.move.height = f.h;
+        this.move.coyote = f.cy;
+        this.move.buffer = f.bf;
+        // yaw/pitch stay client-owned: the camera must never be yanked
+        for (const p of this.pending) stepMovement(this.move, p.input, this.collision);
+
+        if (err > 2.5) {
+          this.smoothOffset.set(0, 0, 0);     // teleport/respawn — snap
+        } else {
+          // keep the camera where it was and ease the correction out
+          this.smoothOffset.set(dx, dy, dz).clampLength(0, 1.2);
+        }
+      }
+    }
+  }
+
+  private smoothOffset = new THREE.Vector3();
+
+  /* ---------------------------- loop ---------------------------- */
+
+  private frame = (now: number) => {
+    if (!this.running) return;
+    this.raf = requestAnimationFrame(this.frame);
+    let dt = (now - this.last) / 1000;
+    this.last = now;
+    if (dt > 0.1) dt = 0.1;
+    this.fpsSmooth += (1 / Math.max(dt, 1e-4) - this.fpsSmooth) * 0.08;
+
+    this.handleLook();
+    this.simulate(dt);
+    this.handleActions();
+    this.updateCamera(dt);
+
+    this.remotes.update(dt, now, this.camera);
+    this.projectiles.update(dt);
+    this.effects.update(dt);
+
+    const spd = Math.hypot(this.move.vel.x, this.move.vel.z);
+    this.vm.update(dt, {
+      speed: spd, grounded: this.move.onGround, sliding: this.move.sliding,
+      sprinting: this.input.held('sprint'),
+    });
+
+    const dust = this.world.root.getObjectByName('dust');
+    if (dust) dust.rotation.y += dt * 0.006;
+    // keep the sky dome centred on the camera so it never clips
+    const sky = this.world.root.getObjectByName('sky');
+    if (sky) sky.position.copy(this.camera.position);
+
+    this.render();
+    this.pushHud(dt);
+    this.input.endFrame();
+  };
+
+  private handleLook() {
+    if (!this.input.locked) return;
+    this.move.yaw -= this.input.mouseDX;
+    this.move.pitch -= this.input.mouseDY;
+    this.move.pitch = Math.max(-1.54, Math.min(1.54, this.move.pitch));
+    this.vm.aimSway(this.input.mouseDX, this.input.mouseDY);
+  }
+
+  private simulate(dt: number) {
+    const i = this.input;
+    // movement works whenever you are alive; only aiming needs pointer lock
+    const canMove = this.alive && !this.menuOpen;
+    const input: MoveInput = {
+      seq: this.seq++,
+      dt,
+      mx: canMove ? (i.held('right') ? 1 : 0) - (i.held('left') ? 1 : 0) : 0,
+      mz: canMove ? (i.held('forward') ? 1 : 0) - (i.held('back') ? 1 : 0) : 0,
+      yaw: this.move.yaw,
+      pitch: this.move.pitch,
+      jump: canMove && i.held('jump'),
+      sprint: canMove && i.held('sprint'),
+      crouch: canMove && i.held('crouch'),
+    };
+
+    stepMovement(this.move, input, this.collision);
+    this.pending.push({ input });
+    if (this.pending.length > 160) this.pending.shift();
+    this.net.sendInput({
+      ...input,
+      x: this.move.pos.x, y: this.move.pos.y, z: this.move.pos.z,
+      vx: this.move.vel.x, vy: this.move.vel.y, vz: this.move.vel.z,
+    });
+
+    // local feedback from movement events
+    for (const ev of this.move.events) {
+      switch (ev) {
+        case 'jump': audio.jump(); this.vm.onJump(); break;
+        case 'slidejump': audio.jump(); this.vm.onJump(); this.camKick.y += 0.05; break;
+        case 'doublejump':
+          audio.doubleJump(); this.vm.onJump();
+          this.effects.burst(this.move.pos.x, this.move.pos.y + 0.1, this.move.pos.z, new THREE.Color(0.6, 0.8, 1), 14, 3, { grav: 0.3, size: 0.09, life: 0.4 });
+          break;
+        case 'land': {
+          const f = this.move.landSpeed;
+          audio.land(f);
+          this.vm.onLand(f);
+          this.landShake = Math.min(0.5, f * 0.022);
+          this.effects.landPuff(this.move.pos.x, this.move.pos.y, this.move.pos.z, f);
+          break;
+        }
+        case 'slidestart': audio.slide(); break;
+        case 'step': audio.step(); break;
+      }
+    }
+    if (this.move.sliding && this.move.onGround) {
+      this.slideSfxCd -= dt;
+      this.effects.slideDust(this.move.pos.x, this.move.pos.y, this.move.pos.z, this.move.vel.x, this.move.vel.z);
+      if (this.slideSfxCd <= 0) { audio.slide(); this.slideSfxCd = 0.5; }
+    }
+  }
+
+  private handleActions() {
+    const i = this.input;
+    if (!i.locked || !this.alive) return;
+
+    if (i.firePressed) {
+      this.vm.attack();
+      audio.swing();
+      this.net.melee({ seq: this.seq, yaw: this.move.yaw, pitch: this.move.pitch });
+      this.camKick.y += 0.018;
+      // local impact spark when the swing meets geometry
+      const dir = this.forward();
+      const hit = this.collision.raycast(
+        this.camera.position.x, this.camera.position.y, this.camera.position.z,
+        dir.x, dir.y, dir.z, C.MELEE_RANGE,
+      );
+      if (hit) {
+        const px = this.camera.position.x + dir.x * hit.dist;
+        const py = this.camera.position.y + dir.y * hit.dist;
+        const pz = this.camera.position.z + dir.z * hit.dist;
+        setTimeout(() => {
+          this.effects.sparks(px, py, pz, hit.nx, hit.ny, hit.nz);
+          audio.hitWall();
+        }, 90);
+      }
+    }
+
+    if ((i.altPressed || i.tapped('throw')) && this.knives > 0) {
+      this.vm.throwAnim();
+      audio.throwSfx();
+      this.net.throwKnife({ seq: this.seq, yaw: this.move.yaw, pitch: this.move.pitch });
+      this.camKick.y += 0.03;
+      this.knives = 0;
+      this.vm.setEmpty(true);
+    }
+
+    if (i.tapped('recall')) this.net.recall();
+    if (i.tapped('inspect')) this.vm.inspect();
+  }
+
+  private forward() {
+    const yaw = this.move.yaw, pitch = this.move.pitch;
+    return new THREE.Vector3(
+      -Math.sin(yaw) * Math.cos(pitch),
+      Math.sin(pitch),
+      -Math.cos(yaw) * Math.cos(pitch),
+    );
+  }
+
+  private updateCamera(dt: number) {
+    const m = this.move;
+    const spd = Math.hypot(m.vel.x, m.vel.z);
+
+    // position + smoothed reconciliation offset
+    this.smoothOffset.multiplyScalar(Math.pow(0.0008, dt));
+    const eyeY = m.pos.y + m.height - C.EYE_OFFSET;
+
+    // bob
+    const moving = m.onGround && spd > 1.2 && !m.sliding;
+    this.camBobT += dt * (moving ? Math.min(spd, 13) * 1.1 : 0);
+    const amp = moving ? Math.min(spd / 11, 1.2) * 0.035 : 0;
+    const bobY = -Math.abs(Math.sin(this.camBobT)) * amp;
+    const bobX = Math.sin(this.camBobT * 0.5) * amp * 0.75;
+
+    this.landShake = Math.max(0, this.landShake - dt * 2.2);
+    const shake = this.landShake;
+
+    const right = new THREE.Vector3(Math.cos(m.yaw), 0, -Math.sin(m.yaw));
+    this.camera.position.set(
+      m.pos.x + this.smoothOffset.x + right.x * bobX,
+      eyeY + this.smoothOffset.y + bobY - shake * 0.35 + (Math.random() - 0.5) * shake * 0.1,
+      m.pos.z + this.smoothOffset.z + right.z * bobX,
+    );
+
+    // tilt: strafe lean + slide roll
+    const strafe = (this.input.held('right') ? 1 : 0) - (this.input.held('left') ? 1 : 0);
+    const slideRoll = m.sliding ? Math.min(1, spd / C.SLIDE_BOOST) * 0.11 : 0;
+    const sideVel = m.vel.x * right.x + m.vel.z * right.z;
+    const targetRoll = -strafe * 0.022 - (sideVel / C.SPRINT_SPEED) * 0.012 - slideRoll * Math.sign(sideVel || 1);
+    this.camRoll += (targetRoll - this.camRoll) * Math.min(1, dt * 9);
+
+    this.camKick.multiplyScalar(Math.pow(0.002, dt));
+
+    this.camera.rotation.set(0, 0, 0);
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = m.yaw + this.camKick.x;
+    this.camera.rotation.x = m.pitch + this.camKick.y + Math.sin(this.camBobT * 2) * amp * 0.12;
+    this.camera.rotation.z = this.camRoll + (m.sliding ? 0.045 : 0);
+
+    // dynamic fov
+    const speedT = Math.min(1, Math.max(0, (spd - C.WALK_SPEED) / (C.SLIDE_BOOST - C.WALK_SPEED)));
+    const targetFov = this.baseFov + speedT * 11 + (m.sliding ? 5 : 0);
+    this.fovCurrent += (targetFov - this.fovCurrent) * Math.min(1, dt * 6);
+    if (Math.abs(this.camera.fov - this.fovCurrent) > 0.01) {
+      this.camera.fov = this.fovCurrent;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private render() {
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.camera);
+    this.renderer.clearDepth();
+    this.renderer.render(this.vm.scene, this.vm.camera);
+  }
+
+  private pushHud(dt: number) {
+    this.hudTimer += dt;
+    if (this.hudTimer < 1 / 20) return;
+    this.hudTimer = 0;
+    const now = performance.now();
+    this.damageDir = this.damageDir.filter((d) => now - d.t < 1200);
+    this.opts.onHud({
+      hp: this.hp,
+      knives: this.knives,
+      alive: this.alive,
+      respawnIn: this.alive ? 0 : Math.max(0, (this.respawnAt - now) / 1000),
+      speed: Math.hypot(this.move.vel.x, this.move.vel.z),
+      fps: this.fpsSmooth,
+      ping: this.net.ping,
+      sliding: this.move.sliding,
+      sprinting: this.input.held('sprint'),
+      airborne: !this.move.onGround,
+      hitMarker: now - this.hitMarker < 180 ? 1 - (now - this.hitMarker) / 180 : 0,
+      lethalMarker: this.lethalMarker,
+      damageDir: this.damageDir.slice(),
+      locked: this.input.locked,
+    });
+  }
+
+  dispose() {
+    this.stop();
+    this.unsub.forEach((u) => u());
+    window.removeEventListener('resize', this.onResize);
+    this.input.dispose();
+    this.effects.dispose();
+    this.remotes.dispose();
+    this.projectiles.dispose();
+    this.vm.dispose();
+    this.world?.dispose();
+    this.renderer.dispose();
+  }
+}

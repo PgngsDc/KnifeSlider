@@ -1,2 +1,7 @@
 node_modules/
+dist/
+data/
+*.log
 .DS_Store
+.vite/
+tsconfig.tsbuildinfo
