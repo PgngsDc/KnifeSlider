@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Net } from '../game/Net.js';
+import { Net, SERVER_URL } from '../game/Net.js';
 import { Game, type HudState } from '../game/Game.js';
 import { audio } from '../game/Audio.js';
 import { Menu, type Settings } from './Menu.js';
@@ -64,9 +64,9 @@ export function App() {
       setTimeout(() => setMatchEnd(null), 9000);
     });
     const poll = setInterval(() => {
-      fetch('/api/health').then((r) => r.json()).then((d) => setOnline({ rooms: d.rooms ?? 0, players: d.players ?? 0 })).catch(() => {});
+      fetch(`${SERVER_URL}/api/health`).then((r) => r.json()).then((d) => setOnline({ rooms: d.rooms ?? 0, players: d.players ?? 0 })).catch(() => {});
     }, 5000);
-    fetch('/api/health').then((r) => r.json()).then((d) => setOnline({ rooms: d.rooms ?? 0, players: d.players ?? 0 })).catch(() => {});
+    fetch(`${SERVER_URL}/api/health`).then((r) => r.json()).then((d) => setOnline({ rooms: d.rooms ?? 0, players: d.players ?? 0 })).catch(() => {});
     return () => { offStatus(); offToast(); offProfile(); offKill(); offRoom(); offEnd(); clearInterval(poll); };
   }, [net]);
 

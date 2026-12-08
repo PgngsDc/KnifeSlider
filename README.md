@@ -97,6 +97,44 @@ single pooled additive point cloud; the first-person knife renders in a second
 pass with its own camera so it cannot clip through walls. Sound is synthesized
 with the Web Audio API.
 
+## Deploying
+
+The client is static and the game server is not. The server holds every room
+in memory and ticks each one 30 times a second, independently of any request,
+so it needs a process that stays alive — one process, because rooms are not
+shared between instances.
+
+**Vercel caveat.** Vercel added WebSocket support for Functions (public beta,
+June 2026) and Socket.IO works over it, but a connection is pinned to a single
+function instance with no built-in cross-instance broadcast, and it is bounded
+by the function's maximum duration. Two players can land on different
+instances and never see each other — matchmaking succeeds and the match is
+silently empty. Do not host the game server there.
+
+**Split deploy (client on Vercel, server on a process host):**
+
+1. Deploy the server anywhere that runs a container or a long-lived Node
+   process — Render, Railway, Fly.io, a VPS. A `Dockerfile` and a
+   `render.yaml` are included; `npm start` is the entrypoint. Set
+   `CLIENT_ORIGIN` to your Vercel URL so CORS is not wide open.
+2. Point Vercel at this repo. `vercel.json` already sets the build command and
+   output directory. Add one environment variable:
+
+   ```
+   VITE_SERVER_URL = https://your-server-host.example.com
+   ```
+
+   It is baked in at build time, so redeploy after changing it. Leave it unset
+   and the client talks to its own origin.
+
+**Single process (simplest).** `npm run build && npm start` serves the built
+client and the game server together on one port. Deploy that one container and
+skip Vercel entirely.
+
+If the menu shows **Offline**, the client cannot reach the server: check
+`VITE_SERVER_URL`, that the server host serves HTTPS (a page on HTTPS cannot
+open a `ws://` socket), and that `CLIENT_ORIGIN` includes your client's origin.
+
 ## What is verified
 
 `npm test` runs two real socket.io clients against a running server and checks

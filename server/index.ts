@@ -12,12 +12,27 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 3000);
 const app = express();
 const server = http.createServer(app);
+// Comma-separated list, e.g. CLIENT_ORIGIN=https://edge.vercel.app
+// Unset means "reflect any origin", which is fine for local dev.
+const allowed = (process.env.CLIENT_ORIGIN ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const corsOrigin = allowed.length ? allowed : true;
+
 const io = new Server(server, {
-  cors: { origin: true, credentials: true },
+  cors: { origin: corsOrigin, credentials: false },
   pingInterval: 5000,
   pingTimeout: 12000,
 });
 const mm = new Matchmaker(io);
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && (corsOrigin === true || allowed.includes(origin))) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, ...mm.stats() }));
 app.get('/api/lobbies', (_req, res) => res.json(mm.lobbies()));
@@ -113,6 +128,7 @@ io.on('connection', (socket) => {
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`[knife-fps] server listening on http://localhost:${PORT}`);
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`[edge] game server listening on :${PORT}`);
+  console.log(`[edge] allowed origins: ${allowed.length ? allowed.join(', ') : '(any)'}`);
 });

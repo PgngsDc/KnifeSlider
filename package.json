@@ -11,7 +11,8 @@
     "start": "NODE_ENV=production tsx server/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node scripts/combat-test.mjs",
-    "preview": "npm run build && npm start"
+    "preview": "npm run build && npm start",
+    "build:client": "tsc -b && vite build"
   },
   "dependencies": {
     "express": "^4.21.2",

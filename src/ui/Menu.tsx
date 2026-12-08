@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { KNIVES, MODE_INFO, type GameMode, type KnifeId, type LobbyInfo, type Profile } from '../../shared/protocol.js';
 import { MAP_LIST } from '../../shared/maps.js';
 import { KnifePreview } from './KnifePreview.js';
+import { SERVER_URL } from '../game/Net.js';
 import { audio } from '../game/Audio.js';
 
 export type Settings = { sens: number; fov: number; quality: 'low' | 'medium' | 'high'; volume: number; invertY: boolean };
@@ -190,7 +191,7 @@ function LoadoutTab(p: Props) {
 
 function StatsTab({ profile }: { profile: Profile }) {
   const [board, setBoard] = useState<any[]>([]);
-  useEffect(() => { fetch('/api/leaderboard').then((r) => r.json()).then(setBoard).catch(() => {}); }, []);
+  useEffect(() => { fetch(`${SERVER_URL}/api/leaderboard`).then((r) => r.json()).then(setBoard).catch(() => {}); }, []);
   const kd = (profile.kills / Math.max(1, profile.deaths)).toFixed(2);
   const hrs = (profile.timePlayed / 3600).toFixed(1);
   return (

@@ -20,6 +20,13 @@ type Handlers = {
   status: (p: { connected: boolean; ping: number }) => void;
 };
 
+/**
+ * Where the game server lives. Same origin in local dev (Vite proxies it) and
+ * for a single-process deploy; set VITE_SERVER_URL when the client is hosted
+ * separately from the server, e.g. a static client on Vercel.
+ */
+export const SERVER_URL: string = (import.meta.env.VITE_SERVER_URL as string | undefined)?.replace(/\/$/, '') || '';
+
 export class Net {
   socket: Socket;
   ping = 0;
@@ -28,7 +35,15 @@ export class Net {
   private pingTimer?: number;
 
   constructor(url?: string) {
-    this.socket = io(url ?? '/', { transports: ['websocket', 'polling'], reconnection: true, reconnectionDelay: 500 });
+    this.socket = io(url ?? SERVER_URL ?? '/', {
+      // Vercel's WebSocket beta does not upgrade long-polling, and polling is
+      // the wrong transport for a 60 Hz input stream regardless.
+      transports: ['websocket'],
+      reconnection: true,
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 4000,
+      withCredentials: false,
+    });
     const fwd = (ev: keyof Handlers) => this.socket.on(ev as string, (p: any) => this.emit(ev, p));
     (['joined', 'roomState', 'snapshot', 'kill', 'youDied', 'respawn', 'damaged', 'hitConfirm', 'ammo', 'matchEnd', 'profile', 'toast'] as const)
       .forEach(fwd);

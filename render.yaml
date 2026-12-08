@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: edge-game-server
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: CLIENT_ORIGIN
+        sync: false        # set to your Vercel URL, e.g. https://edge.vercel.app
