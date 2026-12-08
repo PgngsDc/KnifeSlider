@@ -120,12 +120,17 @@ WebSocket limits apply.
 
 1. Import the repo on Vercel. `vercel.json` sets the build and keeps `/api`
    out of the SPA rewrite.
-2. Add a KV store (Vercel Marketplace → Upstash Redis) and connect it to the
-   project. It sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which the
-   function picks up automatically. Without it the lobby directory falls back
-   to process memory and only works when both players happen to hit the same
-   instance.
-3. Leave `VITE_SERVER_URL` unset.
+2. Leave `VITE_SERVER_URL` unset. Solo practice works immediately.
+3. For other players to join, add a Redis store from the Vercel Marketplace
+   (Upstash is the usual choice) and connect it to the project. Connecting it
+   sets the credentials for you — nothing to type. The function accepts
+   `KV_REST_API_*`, `UPSTASH_REDIS_REST_*` or `REDIS_REST_API_*`, whichever
+   your store provides. Without one, the lobby directory lives in a single
+   instance's memory and join codes only work if both players happen to reach
+   that instance.
+
+Open `https://your-app.vercel.app/api/signal` in a browser to check: it
+reports which store it found and whether join codes will work.
 
 Trade-offs, stated plainly: the hosting player's browser is the authority, so
 a modified host client can cheat; players behind strict NATs may fail to

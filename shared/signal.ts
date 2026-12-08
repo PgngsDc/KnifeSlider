@@ -145,8 +145,27 @@ export function memoryKV(): KV {
 }
 
 /**
- * Upstash / Vercel KV over its REST API. Reads KV_REST_API_URL and
- * KV_REST_API_TOKEN, which both products set for you.
+ * Picks up whichever REST credentials the connected store exposes. Vercel KV
+ * uses KV_REST_API_*, the Upstash marketplace integration uses
+ * UPSTASH_REDIS_REST_*, and Redis Cloud's uses REDIS_*. All three speak the
+ * same REST protocol, so accept any of them rather than make anyone rename
+ * variables by hand.
+ */
+export function kvFromEnv(env: Record<string, string | undefined>): { kv: KV; source: string } | null {
+  const pairs: [string, string, string][] = [
+    ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'Vercel KV'],
+    ['UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'Upstash'],
+    ['REDIS_REST_API_URL', 'REDIS_REST_API_TOKEN', 'Redis REST'],
+  ];
+  for (const [u, t, source] of pairs) {
+    const url = env[u], token = env[t];
+    if (url && token) return { kv: upstashKV(url, token), source };
+  }
+  return null;
+}
+
+/**
+ * Upstash-compatible Redis over its REST API.
  */
 export function upstashKV(url: string, token: string): KV {
   const call = async (cmd: unknown[]) => {

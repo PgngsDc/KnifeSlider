@@ -6,7 +6,7 @@ import { Server } from 'socket.io';
 import { Matchmaker } from './Matchmaker.js';
 import * as Profiles from './Profiles.js';
 import { MODE_INFO, type GameMode, type KnifeId } from '../shared/protocol.js';
-import { handleSignal, memoryKV, upstashKV, type SignalRequest } from '../shared/signal.js';
+import { handleSignal, kvFromEnv, memoryKV, type SignalRequest } from '../shared/signal.js';
 import type { Room } from './Room.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -37,9 +37,14 @@ app.use((req, res, next) => {
 
 // Peer-to-peer rendezvous, so `npm run dev` exercises the same path the
 // Vercel function serves in production.
-const signalKV = process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN
-  ? upstashKV(process.env.KV_REST_API_URL, process.env.KV_REST_API_TOKEN)
-  : memoryKV();
+const foundKV = kvFromEnv(process.env);
+const signalKV = foundKV?.kv ?? memoryKV();
+app.get('/api/signal', (_req, res) => res.json({
+  ok: true,
+  storage: foundKV?.source ?? 'process memory (single instance)',
+  ready: true,
+  note: 'Single-process server: lobbies are shared by definition.',
+}));
 app.post('/api/signal', express.json({ limit: '64kb' }), async (req, res) => {
   try {
     res.json(await handleSignal(signalKV, req.body as SignalRequest));
