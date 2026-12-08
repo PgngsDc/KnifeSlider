@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Knife Slide</title>
+<style>
+  :root{ --bg:#11131a; --ink:#f2f4f8; }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:var(--bg);overflow:hidden;
+    font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    -webkit-user-select:none;user-select:none;touch-action:none}
+  #wrap{position:fixed;inset:0;display:grid;place-items:center}
+  canvas{display:block;background:radial-gradient(120% 90% at 50% 10%,#232838 0%,#0d0f16 70%)}
+  #hud{position:fixed;inset:0;pointer-events:none;color:var(--ink)}
+  .score{position:absolute;top:18px;left:0;right:0;text-align:center;
+    font-size:44px;font-weight:800;letter-spacing:.02em;text-shadow:0 4px 18px #000a}
+  .sub{position:absolute;top:70px;left:0;right:0;text-align:center;
+    font-size:14px;opacity:.65;letter-spacing:.18em;text-transform:uppercase}
+  .combo{position:absolute;top:100px;left:0;right:0;text-align:center;
+    font-size:18px;font-weight:700;color:#ffd166;opacity:0;transition:opacity .2s}
+  .ammo{position:absolute;bottom:16px;left:0;right:0;text-align:center;font-size:22px;opacity:.8}
+  #over{position:fixed;inset:0;display:none;place-items:center;background:#070810cc;
+    backdrop-filter:blur(6px);color:var(--ink);text-align:center}
+  #over.on{display:grid}
+  #over h1{font-size:40px;margin-bottom:6px}
+  #over p{opacity:.7;margin-bottom:22px}
+  button{pointer-events:auto;font:inherit;font-weight:700;font-size:17px;padding:13px 30px;
+    border:0;border-radius:999px;background:#ffd166;color:#1a1405;cursor:pointer;
+    transition:transform .12s ease}
+  button:active{transform:scale(.95)}
+  .hint{position:absolute;bottom:60px;left:0;right:0;text-align:center;font-size:13px;opacity:.45}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<div id="hud">
+  <div class="score" id="score">0</div>
+  <div class="sub" id="sub">Stage 1</div>
+  <div class="combo" id="combo"></div>
+  <div class="ammo" id="ammo"></div>
+  <div class="hint">drag down &amp; flick up to throw &mdash; aim with the slide</div>
+</div>
+<div id="over"><div>
+  <h1 id="otitle">Hit!</h1>
+  <p id="osub">Score 0 &middot; Best 0</p>
+  <button id="again">Play again</button>
+</div></div>
+<script>
+const cvs=document.getElementById('c'),ctx=cvs.getContext('2d');
+const $=id=>document.getElementById(id);
+let W=0,H=0,DPR=1;
+function resize(){
+  const maxW=520;
+  W=Math.min(window.innerWidth,maxW); H=window.innerHeight;
+  DPR=Math.min(window.devicePixelRatio||1,2);
+  cvs.width=W*DPR; cvs.height=H*DPR; cvs.style.width=W+'px'; cvs.style.height=H+'px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  board.x=W/2; board.y=H*0.30; board.r=Math.min(W*0.30,150);
+}
+addEventListener('resize',resize);
+
+/* ---------- state ---------- */
+const TAU=Math.PI*2;
+const board={x:0,y:0,r:120,ang:0,spin:0.9,stuck:[],apples:[],wobble:0};
+let knives=[],parts=[],stage=1,score=0,best=+(localStorage.getItem('ks_best')||0);
+let ammo=0,shotsTotal=0,combo=0,alive=true,shake=0,slowmo=1;
+
+/* knife held at the bottom; slide controls aim + power */
+const hand={x:0,y:0,aim:0,power:0,dragging:false,ox:0,oy:0,px:0,py:0,glide:0};
+
+function rand(a,b){return a+Math.random()*(b-a)}
+
+function spinProfile(n){
+  // smooth, varied rotation patterns per stage
+  const base=0.8+n*0.09;
+  const mode=n%5;
+  return t=>{
+    if(mode===0) return base;
+    if(mode===1) return -base;
+    if(mode===2) return base*Math.sin(t*0.9);           // pendulum
+    if(mode===3) return base*(1.2+0.8*Math.sin(t*1.4)); // pulsing
+    return (n%2?-1:1)*base*(0.6+0.9*Math.abs(Math.sin(t*0.6)));
+  };
+}
+
+function newStage(reset){
+  if(reset){stage=1;score=0;combo=0;}
+  board.ang=rand(0,TAU); board.t=0; board.profile=spinProfile(stage);
+  board.stuck=[];
+  // pre-stuck enemy knives
+  const pre=Math.min(1+Math.floor(stage/2),6);
+  for(let i=0;i<pre;i++) board.stuck.push({a:rand(0,TAU),enemy:true});
+  // apples
+  board.apples=[];
+  const ap=stage%3===0?2:1;
+  for(let i=0;i<ap;i++) board.apples.push({a:rand(0,TAU),gone:false});
+  ammo=shotsTotal=Math.min(5+Math.floor(stage/2),9);
+  knives=[];
+  alive=true; slowmo=1;
+  $('sub').textContent=(stage%5===0?'Boss ':'Stage ')+stage;
+  render_hud();
+}
+
+function render_hud(){
+  $('score').textContent=score;
+  let s='';for(let i=0;i<shotsTotal;i++) s+= i<ammo?'🔪':'·';
+  $('ammo').textContent=s;
+}
+
+function showCombo(n){
+  const el=$('combo');
+  el.textContent='COMBO x'+n; el.style.opacity=1;
+  clearTimeout(el._t); el._t=setTimeout(()=>el.style.opacity=0,700);
+}
+
+/* ---------- input: slide to aim, flick to throw ---------- */
+function pt(e){const r=cvs.getBoundingClientRect();const t=e.touches?e.touches[0]:e;
+  return {x:t.clientX-r.left,y:t.clientY-r.top}}
+
+function down(e){
+  if(!alive||ammo<=0) return;
+  const p=pt(e); hand.dragging=true; hand.ox=p.x; hand.oy=p.y; hand.px=p.x; hand.py=p.y;
+  hand.vx=0; hand.vy=0; e.preventDefault();
+}
+function move(e){
+  if(!hand.dragging) return;
+  const p=pt(e);
+  hand.vx=p.x-hand.px; hand.vy=p.y-hand.py; hand.px=p.x; hand.py=p.y;
+  const dx=(p.x-hand.ox), dy=(p.y-hand.oy);
+  hand.aim=Math.max(-0.42,Math.min(0.42,dx/ (W*0.55)));   // sideways slide = aim
+  hand.glide+= (hand.aim - hand.glide)*0.5;
+  hand.power=Math.max(0,Math.min(1,dy/(H*0.22)));         // pull down = power
+  e.preventDefault();
+}
+function up(e){
+  if(!hand.dragging) return; hand.dragging=false;
+  const flick = -hand.vy;  // upward flick
+  const power = Math.max(hand.power, Math.min(1,flick/26));
+  if(power>0.12) throwKnife(hand.aim, 0.55+power*0.65);
+  hand.power=0;
+  e.preventDefault();
+}
+cvs.addEventListener('mousedown',down); addEventListener('mousemove',move); addEventListener('mouseup',up);
+cvs.addEventListener('touchstart',down,{passive:false});
+cvs.addEventListener('touchmove',move,{passive:false});
+cvs.addEventListener('touchend',up,{passive:false});
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();throwKnife(hand.glide,1)}});
+
+function throwKnife(aim,power){
+  if(!alive||ammo<=0) return;
+  ammo--; render_hud();
+  const sp=15.5*power;
+  knives.push({
+    x:W/2+aim*W*0.34, y:H-90,
+    vx:Math.sin(aim*1.1)*sp*0.55, vy:-sp,
+    rot:0, spin:0, state:'fly', trail:[]
+  });
+}
+
+/* ---------- geometry ---------- */
+const KL=58, KW=7;
+
+function collide(k){
+  const dx=k.x-board.x, dy=k.y-board.y;
+  const d=Math.hypot(dx,dy);
+  if(d>board.r+6) return false;
+  const a=((Math.atan2(dy,dx)-board.ang)%TAU+TAU)%TAU;
+  // apples
+  for(const ap of board.apples){
+    if(ap.gone) continue;
+    let diff=Math.abs(((a-ap.a+Math.PI)%TAU+TAU)%TAU-Math.PI);
+    if(diff<0.22){ ap.gone=true; score+=5; burst(k.x,k.y,'#e94f4f',18); shake=6; }
+  }
+  // existing knives -> bounce off, you lose
+  for(const s of board.stuck){
+    let diff=Math.abs(((a-s.a+Math.PI)%TAU+TAU)%TAU-Math.PI);
+    if(diff<0.19) return 'clash';
+  }
+  return a;
+}
+
+function burst(x,y,col,n){
+  for(let i=0;i<n;i++){
+    const a=rand(0,TAU),s=rand(1,6);
+    parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-1,life:1,col});
+  }
+}
+
+function lose(reason){
+  alive=false; slowmo=1; shake=12;
+  if(score>best){best=score;localStorage.setItem('ks_best',best);}
+  setTimeout(()=>{
+    $('otitle').textContent = reason==='clash'?'Clang!':'Out of knives';
+    $('osub').innerHTML='Score '+score+' &middot; Best '+best+' &middot; Stage '+stage;
+    $('over').classList.add('on');
+  },520);
+}
+$('again').onclick=()=>{$('over').classList.remove('on');newStage(true)};
+
+/* ---------- loop ---------- */
+let last=performance.now();
+function frame(now){
+  let dt=Math.min((now-last)/16.667,2.5); last=now;
+  dt*=slowmo;
+  update(dt); draw();
+  requestAnimationFrame(frame);
+}
+
+function update(dt){
+  board.t=(board.t||0)+dt*0.016;
+  if(alive) board.spin=board.profile(board.t);
+  else board.spin*=Math.pow(0.9,dt);
+  board.ang+=board.spin*0.035*dt;
+  board.wobble*=Math.pow(0.88,dt);
+  shake*=Math.pow(0.86,dt);
+  hand.glide += (( hand.dragging?hand.aim:0 ) - hand.glide)*0.18*dt;
+
+  for(const k of knives){
+    if(k.state==='fly'){
+      k.y+=k.vy*dt; k.x+=k.vx*dt; k.vy+=0.22*dt;
+      k.rot=Math.atan2(k.vy,k.vx)+Math.PI/2;
+      k.trail.push({x:k.x,y:k.y}); if(k.trail.length>8)k.trail.shift();
+      const r=collide(k);
+      if(r==='clash'){
+        k.state='bounce'; k.vy=rand(4,8); k.vx=rand(-5,5); k.spin=rand(-.3,.3);
+        burst(k.x,k.y,'#cfd6e4',14); board.wobble=1; lose('clash');
+      }else if(r!==false){
+        k.state='dead'; k.trail.length=0; board.stuck.push({a:r});
+        board.wobble=1; shake=4;
+        combo++; score+=1+Math.floor(combo/3);
+        if(combo>1&&combo%3===0) showCombo(combo);
+        burst(k.x,k.y,'#8da2c0',8);
+        render_hud();
+        if(ammo===0){
+          slowmo=0.35;
+          setTimeout(()=>{stage++;newStage(false)},600);
+        }
+      }else if(k.y<-120){ k.state='dead'; combo=0; if(ammo===0&&alive) lose('miss'); }
+    } else if(k.state==='bounce'){
+      k.y+=k.vy*dt; k.x+=k.vx*dt; k.vy+=0.5*dt; k.rot+=k.spin*dt;
+      if(k.y>H+100) k.state='dead';
+    }
+  }
+  knives=knives.filter(k=>k.state!=='dead');
+
+  for(const p of parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=0.25*dt;p.life-=0.025*dt}
+  parts=parts.filter(p=>p.life>0);
+}
+
+/* ---------- draw ---------- */
+function knifeShape(x,y,rot,scale){
+  ctx.save(); ctx.translate(x,y); ctx.rotate(rot); ctx.scale(scale,scale);
+  // blade
+  const g=ctx.createLinearGradient(-KW,0,KW,0);
+  g.addColorStop(0,'#eef2f8'); g.addColorStop(.5,'#b9c3d4'); g.addColorStop(1,'#7e889b');
+  ctx.fillStyle=g;
+  ctx.beginPath();
+  ctx.moveTo(0,-KL*0.5);
+  ctx.lineTo(KW,-KL*0.18);
+  ctx.lineTo(KW*0.8,KL*0.12);
+  ctx.lineTo(-KW*0.8,KL*0.12);
+  ctx.lineTo(-KW,-KL*0.18);
+  ctx.closePath(); ctx.fill();
+  // guard
+  ctx.fillStyle='#4a5366'; ctx.fillRect(-KW*1.6,KL*0.12,KW*3.2,4);
+  // handle
+  const h=ctx.createLinearGradient(-KW,0,KW,0);
+  h.addColorStop(0,'#6b4a2f'); h.addColorStop(.5,'#93663f'); h.addColorStop(1,'#573a23');
+  ctx.fillStyle=h;
+  ctx.beginPath(); ctx.roundRect(-KW*0.75,KL*0.16,KW*1.5,KL*0.42,3); ctx.fill();
+  ctx.restore();
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  ctx.save();
+  ctx.translate(rand(-shake,shake)*0.5,rand(-shake,shake)*0.5);
+
+  // board
+  const wob=1+board.wobble*0.02*Math.sin(board.wobble*18);
+  ctx.save(); ctx.translate(board.x,board.y); ctx.scale(wob,wob);
+  ctx.shadowColor='#000'; ctx.shadowBlur=30; ctx.shadowOffsetY=10;
+  const bg=ctx.createRadialGradient(-board.r*.3,-board.r*.4,board.r*.1,0,0,board.r);
+  bg.addColorStop(0,'#c8873f'); bg.addColorStop(.7,'#9c6531'); bg.addColorStop(1,'#6e441f');
+  ctx.fillStyle=bg; ctx.beginPath(); ctx.arc(0,0,board.r,0,TAU); ctx.fill();
+  ctx.shadowBlur=0;
+  ctx.rotate(board.ang);
+  // grain
+  ctx.strokeStyle='rgba(60,35,12,.25)'; ctx.lineWidth=2;
+  for(let i=1;i<6;i++){ctx.beginPath();ctx.arc(0,0,board.r*i/6,0,TAU);ctx.stroke();}
+  ctx.strokeStyle='rgba(255,230,190,.18)'; ctx.lineWidth=6;
+  ctx.beginPath(); ctx.arc(0,0,board.r-6,0,TAU); ctx.stroke();
+  ctx.restore();
+
+  // stuck knives + apples rotate with board
+  for(const s of board.stuck){
+    const a=s.a+board.ang;
+    const x=board.x+Math.cos(a)*(board.r*wob+KL*0.34);
+    const y=board.y+Math.sin(a)*(board.r*wob+KL*0.34);
+    knifeShape(x,y,a-Math.PI/2, s.enemy?0.95:1);
+  }
+  for(const ap of board.apples){
+    if(ap.gone) continue;
+    const a=ap.a+board.ang;
+    const x=board.x+Math.cos(a)*(board.r*wob-18), y=board.y+Math.sin(a)*(board.r*wob-18);
+    ctx.save(); ctx.translate(x,y);
+    ctx.fillStyle='#e04b4b'; ctx.beginPath(); ctx.arc(0,0,13,0,TAU); ctx.fill();
+    ctx.fillStyle='#ff8a8a'; ctx.beginPath(); ctx.arc(-4,-4,4,0,TAU); ctx.fill();
+    ctx.strokeStyle='#4b3a1d'; ctx.lineWidth=2.5;
+    ctx.beginPath(); ctx.moveTo(1,-11); ctx.quadraticCurveTo(5,-18,10,-18); ctx.stroke();
+    ctx.restore();
+  }
+
+  // flying knives + trails
+  for(const k of knives){
+    if(k.trail.length>1){
+      ctx.strokeStyle='rgba(200,220,255,.18)'; ctx.lineWidth=KW*1.6; ctx.lineCap='round';
+      ctx.beginPath(); ctx.moveTo(k.trail[0].x,k.trail[0].y);
+      for(const t of k.trail) ctx.lineTo(t.x,t.y); ctx.stroke();
+    }
+    knifeShape(k.x,k.y,k.rot,1);
+  }
+
+  // particles
+  for(const p of parts){
+    ctx.globalAlpha=Math.max(0,p.life); ctx.fillStyle=p.col;
+    ctx.fillRect(p.x-2,p.y-2,4,4);
+  }
+  ctx.globalAlpha=1;
+
+  // hand knife (slide preview)
+  if(alive&&ammo>0){
+    const hx=W/2+hand.glide*W*0.34, hy=H-90+hand.power*H*0.12;
+    // aim guide
+    ctx.strokeStyle='rgba(255,209,102,'+(hand.dragging?0.5:0.14)+')';
+    ctx.lineWidth=2; ctx.setLineDash([6,10]);
+    ctx.beginPath(); ctx.moveTo(hx,hy-30);
+    ctx.lineTo(hx+Math.sin(hand.glide*1.1)*220, hy-30-320); ctx.stroke();
+    ctx.setLineDash([]);
+    knifeShape(hx,hy,Math.sin(hand.glide*1.1)*0.5,1.05);
+    if(hand.dragging){
+      ctx.fillStyle='#ffd166'; ctx.globalAlpha=.8;
+      ctx.beginPath(); ctx.roundRect(W/2-60,H-34,120*hand.power,6,3); ctx.fill();
+      ctx.globalAlpha=1;
+    }
+  }
+  ctx.restore();
+}
+
+resize(); newStage(true); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
