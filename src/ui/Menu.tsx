@@ -16,7 +16,7 @@ type Props = {
   onName: (n: string) => void;
   onKnife: (k: KnifeId) => void;
   onPlay: (mode: GameMode) => void;
-  onCreate: (mode: GameMode, mapId: string | undefined, isPrivate: boolean) => void;
+  onCreate: (mode: GameMode, mapId: string | undefined, isPrivate: boolean, bots: number) => void;
   onJoin: (code: string) => void;
   listLobbies: () => Promise<LobbyInfo[]>;
   error: string | null;
@@ -63,6 +63,7 @@ function PlayTab(p: Props) {
   const [code, setCode] = useState('');
   const [lobbies, setLobbies] = useState<LobbyInfo[]>([]);
   const [mapId, setMapId] = useState<string>('');
+  const [bots, setBots] = useState(3);
 
   useEffect(() => {
     let alive = true;
@@ -91,13 +92,27 @@ function PlayTab(p: Props) {
       </div>
 
       <div className="row" style={{ gap: 14, marginBottom: 10, flexWrap: 'wrap' }}>
-        <button className="btn primary big" disabled={!p.connected || p.busy} onClick={() => { audio.start(); p.onPlay(mode); }}>
-          {p.busy ? 'Connecting…' : `Find match · ${MODE_INFO[mode].label}`}
-        </button>
+        {mode === 'practice' ? (
+          <button className="btn primary big" disabled={!p.connected || p.busy}
+                  onClick={() => { audio.start(); p.onCreate('practice', mapId || undefined, true, bots); }}>
+            {p.busy ? 'Starting…' : bots > 0 ? `Play offline · ${bots} bot${bots > 1 ? 's' : ''}` : 'Play offline · solo'}
+          </button>
+        ) : (
+          <button className="btn primary big" disabled={!p.connected || p.busy} onClick={() => { audio.start(); p.onPlay(mode); }}>
+            {p.busy ? 'Connecting…' : `Find match · ${MODE_INFO[mode].label}`}
+          </button>
+        )}
         <button className="btn ghost" disabled={!p.connected || p.busy}
-                onClick={() => { audio.start(); p.onCreate(mode, mapId || undefined, true); }}>
+                onClick={() => { audio.start(); p.onCreate(mode, mapId || undefined, true, bots); }}>
           Create private lobby
         </button>
+        <select value={bots} onChange={(e) => setBots(Number(e.target.value))}
+                title="AI opponents — offline practice and private lobbies only"
+                style={{ background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 7, padding: '12px 14px' }}>
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((n) => (
+            <option key={n} value={n}>{n === 0 ? 'No bots' : `${n} bot${n > 1 ? 's' : ''}`}</option>
+          ))}
+        </select>
         <select value={mapId} onChange={(e) => setMapId(e.target.value)}
                 style={{ background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 7, padding: '12px 14px' }}>
           <option value="">Map: auto</option>

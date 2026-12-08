@@ -106,7 +106,7 @@ export class P2PNet implements GameLink {
     return this.createRoom(mode, false);
   }
 
-  async createRoom(mode: GameMode, isPrivate: boolean, mapId?: string) {
+  async createRoom(mode: GameMode, isPrivate: boolean, mapId?: string, bots = 0) {
     this.teardown();
     if (!this.profile) return { ok: false, error: 'not ready' };
 
@@ -135,6 +135,7 @@ export class P2PNet implements GameLink {
     );
 
     const me = this.room.add(this.localPeer(), this.profile.id, this.profile.id, this.profile.name, this.profile.knife);
+    if (bots > 0) this.room.setBotCount(bots);
     this.emitJoined(me.move.pos, me.move.yaw);
 
     try {
@@ -143,7 +144,7 @@ export class P2PNet implements GameLink {
       this.bus.emit('toast', { text: 'Lobby is local only — the matchmaking service did not answer', kind: 'warn' });
     }
     this.sig.startPolling(code);
-    this.sig.startHeartbeat(code, () => this.room?.count ?? 1);
+    this.sig.startHeartbeat(code, () => this.room?.humanCount ?? 1);
     this.bus.emit('status', { connected: true, ping: 0 });
     return { ok: true, code };
   }
@@ -349,6 +350,11 @@ export class P2PNet implements GameLink {
   recall() {
     if (this.mode === 'hosting') this.room?.handleRecall('local');
     else this.hostConn?.send('recall');
+  }
+
+  setBots(count: number) {
+    // only the host simulates, so only the host can change the bot roster
+    if (this.mode === 'hosting') this.room?.setBotCount(count);
   }
 
   reconnect() { this.bus.emit('status', { connected: true, ping: this.ping }); }

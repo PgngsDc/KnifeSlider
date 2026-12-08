@@ -123,7 +123,7 @@ export class Game {
       n.on('joined', (p) => this.applyJoin(p)),
       n.on('roomState', (r) => {
         this.opts.onRoom(r);
-        for (const pl of r.players) this.remotes.setMeta(pl.id, pl.name, pl.team, pl.knife);
+        for (const pl of r.players) this.remotes.setMeta(pl.id, pl.bot ? `${pl.name} [BOT]` : pl.name, pl.team, pl.knife);
       }),
       n.on('snapshot', (s) => this.onSnapshot(s)),
       n.on('kill', (k) => {
@@ -177,7 +177,7 @@ export class Game {
     this.teleport(p.spawn);
     this.alive = true;
     this.hp = C.MAX_HEALTH;
-    for (const pl of p.room.players) this.remotes.setMeta(pl.id, pl.name, pl.team, pl.knife);
+    for (const pl of p.room.players) this.remotes.setMeta(pl.id, pl.bot ? `${pl.name} [BOT]` : pl.name, pl.team, pl.knife);
   }
 
   private teleport(p: { x: number; y: number; z: number; yaw: number }) {

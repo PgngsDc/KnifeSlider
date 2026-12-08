@@ -8,6 +8,7 @@ import {
   type ProjectileSnapshot, type RoomState, type Snapshot,
 } from './protocol.js';
 import type { PeerHandle, RoomHub, StatsSink } from './transport.js';
+import { BOT_NAMES, BotBrain, type BotTarget } from './Bot.js';
 
 type Vec = { x: number; y: number; z: number };
 
@@ -32,6 +33,9 @@ export class RoomPlayer {
   joinedAt = Date.now();
   team: 0 | 1 = 0;
   lastDamageFrom: string | null = null;
+  /** true for AI players; always surfaced to clients so they are never mistaken for humans */
+  isBot = false;
+  brain: BotBrain | null = null;
 
   constructor(
     public id: string,
@@ -86,6 +90,9 @@ export class RoomCore {
   get teams() { return MODE_INFO[this.mode].teams; }
   get scoreLimit() { return this.teams ? C.SCORE_LIMIT_TEAM : C.SCORE_LIMIT_FFA; }
   get count() { return [...this.players.values()].filter((p) => p.connected).length; }
+  /** real people only — what matchmaking and the lobby list care about */
+  get humanCount() { return [...this.players.values()].filter((p) => p.connected && !p.isBot).length; }
+  get botCount() { return [...this.players.values()].filter((p) => p.isBot).length; }
   get isFull() { return this.count >= this.max; }
 
   /* ----------------------------- lifecycle ----------------------------- */
@@ -140,6 +147,80 @@ export class RoomCore {
     return p;
   }
 
+  /** Adds an AI player. Difficulty 0..1 scales aim, reaction and movement. */
+  addBot(skill = 0.6): RoomPlayer {
+    const map = getMap(this.mapId);
+    const used = new Set([...this.players.values()].map((p) => p.name));
+    const name = BOT_NAMES.find((n) => !used.has(n)) ?? `Bot${this.players.size}`;
+    const team: 0 | 1 = this.teams
+      ? ([...this.players.values()].filter((p) => p.team === 0).length <=
+         [...this.players.values()].filter((p) => p.team === 1).length ? 0 : 1)
+      : 0;
+    const key = `bot:${name}`;
+    const sp = this.pickSpawn(team);
+    const peer: PeerHandle = { key, send: () => {}, kick: () => this.removeBot(key) };
+    const p = new RoomPlayer(key, `bot:${key}`, name, peer, 'standard', sp.pos, sp.yaw);
+    p.team = team;
+    p.isBot = true;
+    p.brain = new BotBrain(
+      Math.max(0, Math.min(1, skill)),
+      map.spawns.map((s2) => ({ x: s2.p[0], z: s2.p[2] })),
+    );
+    this.players.set(key, p);
+    this.broadcastState();
+    return p;
+  }
+
+  removeBot(key: string) {
+    if (!this.players.get(key)?.isBot) return;
+    this.players.delete(key);
+    this.projectiles = this.projectiles.filter((pr) => pr.owner !== key);
+    this.broadcastState();
+  }
+
+  setBotCount(n: number, skill = 0.6) {
+    n = Math.max(0, Math.min(MODE_INFO[this.mode].players - 1, Math.floor(n)));
+    while (this.botCount < n) this.addBot(skill);
+    while (this.botCount > n) {
+      const last = [...this.players.values()].reverse().find((p) => p.isBot);
+      if (!last) break;
+      this.removeBot(last.peer.key);
+    }
+  }
+
+  private clearBots() {
+    for (const [k, p] of [...this.players]) if (p.isBot) { this.players.delete(k); }
+    this.projectiles = this.projectiles.filter((pr) => !pr.owner.startsWith('bot:'));
+  }
+
+  private stepBots(dt: number) {
+    if (this.phase === 'ended') return;
+    for (const p of this.players.values()) {
+      if (!p.isBot || !p.brain || !p.alive) continue;
+      const targets: BotTarget[] = [];
+      for (const t of this.players.values()) {
+        if (t === p || !t.alive) continue;
+        if (!t.connected && !t.isBot) continue;
+        if (this.teams && t.team === p.team) continue;
+        targets.push({ id: t.peer.key, x: t.move.pos.x, y: t.move.pos.y, z: t.move.pos.z, height: t.move.height, alive: t.alive });
+      }
+      const act = p.brain.update(dt, {
+        x: p.move.pos.x, y: p.move.pos.y, z: p.move.pos.z,
+        height: p.move.height, onGround: p.move.onGround,
+        speed: Math.hypot(p.move.vel.x, p.move.vel.z), knives: p.knives,
+      }, targets, this.world);
+
+      // identical path a human input takes, validation included
+      this.handleInput(p.peer.key, {
+        ...act.input, seq: ++p.lastSeq,
+        x: p.move.pos.x, y: p.move.pos.y, z: p.move.pos.z,
+        vx: p.move.vel.x, vy: p.move.vel.y, vz: p.move.vel.z,
+      });
+      if (act.melee) this.handleMelee(p.peer.key, { seq: p.lastSeq, yaw: act.input.yaw, pitch: act.input.pitch });
+      if (act.throw) this.handleThrow(p.peer.key, { seq: p.lastSeq, yaw: act.input.yaw, pitch: act.input.pitch });
+    }
+  }
+
   remove(peerKey: string, hard = false) {
     const p = this.players.get(peerKey);
     if (!p) return;
@@ -156,6 +237,7 @@ export class RoomCore {
   }
 
   private cleanup() {
+    if (this.humanCount === 0 && this.botCount > 0) this.clearBots();
     if (this.players.size === 0) {
       clearInterval(this.timer);
       this.onEmpty(this.code);
@@ -171,7 +253,8 @@ export class RoomCore {
       teamScore: this.teamScore,
       players: [...this.players.values()].map((p) => ({
         id: p.id, name: p.name, team: p.team, knife: p.knife,
-        kills: p.kills, deaths: p.deaths, streak: p.streak, ping: p.ping, connected: p.connected,
+        kills: p.kills, deaths: p.deaths, streak: p.streak, ping: p.ping,
+        connected: p.connected, bot: p.isBot,
       })),
     };
   }
@@ -434,8 +517,8 @@ export class RoomCore {
     attacker.streak += 1;
     attacker.bestStreak = Math.max(attacker.bestStreak, attacker.streak);
     if (this.teams) this.teamScore[attacker.team] += 1;
-    this.stats.addStats(attacker.token, { kills: 1, streak: attacker.streak });
-    this.stats.addStats(victim.token, { deaths: 1 });
+    if (!attacker.isBot) this.stats.addStats(attacker.token, { kills: 1, streak: attacker.streak });
+    if (!victim.isBot) this.stats.addStats(victim.token, { deaths: 1 });
 
     const ev: KillEvent = {
       killer: attacker.id, killerName: attacker.name,
@@ -475,6 +558,7 @@ export class RoomCore {
       winner = best?.name ?? null;
     }
     for (const p of this.players.values()) {
+      if (p.isBot) continue;
       const won = this.teams
         ? (this.teamScore[p.team] > this.teamScore[1 - p.team])
         : p.name === winner;
@@ -523,7 +607,7 @@ export class RoomCore {
     const nowS = now / 1000;
 
     const living = this.count;
-    if (this.phase === 'warmup' && living >= (this.mode === 'practice' ? 1 : 2)) {
+    if (this.phase === 'warmup' && living >= (this.mode === 'practice' || this.botCount > 0 ? 1 : 2)) {
       this.phase = 'live';
       this.timeLeft = this.mode === 'practice' ? 99999 : C.MATCH_DURATION;
       this.broadcastState();
@@ -540,9 +624,10 @@ export class RoomCore {
       if (!p.alive && p.connected && nowS >= p.respawnAt && this.phase !== 'ended') this.respawn(p);
       if (p.anim && nowS > p.animUntil) p.anim = 0;
       // idle timeout drop
-      if (p.connected && now - p.lastInputAt > 120_000) { p.peer.send('toast', { text: 'Idle timeout', kind: 'warn' }); p.peer.kick('idle'); }
+      if (!p.isBot && p.connected && now - p.lastInputAt > 120_000) { p.peer.send('toast', { text: 'Idle timeout', kind: 'warn' }); p.peer.kick('idle'); }
     }
 
+    this.stepBots(dt);
     this.stepProjectiles(dt);
 
     const players: PlayerSnapshot[] = [];

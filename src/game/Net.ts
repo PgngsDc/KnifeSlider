@@ -58,10 +58,11 @@ export class Net implements GameLink {
     return new Promise<{ ok: boolean; code?: string; error?: string }>((res) =>
       this.socket.emit('quickplay', { mode }, res));
   }
-  createRoom(mode: GameMode, isPrivate: boolean, mapId?: string) {
+  createRoom(mode: GameMode, isPrivate: boolean, mapId?: string, bots?: number) {
     return new Promise<{ ok: boolean; code?: string; error?: string }>((res) =>
-      this.socket.emit('createRoom', { mode, mapId, isPrivate }, res));
+      this.socket.emit('createRoom', { mode, mapId, isPrivate, bots }, res));
   }
+  setBots(count: number) { this.socket.emit('setBots', { count }); }
   joinRoom(code: string) {
     return new Promise<{ ok: boolean; error?: string }>((res) => this.socket.emit('joinRoom', { code }, res));
   }

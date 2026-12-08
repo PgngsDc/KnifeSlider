@@ -41,12 +41,12 @@ export class Matchmaker {
   lobbies(): LobbyInfo[] {
     return [...this.rooms.values()]
       .filter((r) => !r.isPrivate)
-      .map((r) => ({ code: r.code, mode: r.mode, mapId: r.mapId, players: r.count, max: MODE_INFO[r.mode].players }))
+      .map((r) => ({ code: r.code, mode: r.mode, mapId: r.mapId, players: r.humanCount, max: MODE_INFO[r.mode].players }))
       .sort((a, b) => b.players - a.players);
   }
 
   stats() {
     const rooms = [...this.rooms.values()];
-    return { rooms: rooms.length, players: rooms.reduce((n, r) => n + r.count, 0) };
+    return { rooms: rooms.length, players: rooms.reduce((n, r) => n + r.humanCount, 0) };
   }
 }

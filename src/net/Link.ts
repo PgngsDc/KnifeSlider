@@ -35,7 +35,9 @@ export interface GameLink {
 
   auth(name: string, token?: string | null): Promise<Profile>;
   quickplay(mode: GameMode): Promise<{ ok: boolean; code?: string; error?: string }>;
-  createRoom(mode: GameMode, isPrivate: boolean, mapId?: string): Promise<{ ok: boolean; code?: string; error?: string }>;
+  createRoom(mode: GameMode, isPrivate: boolean, mapId?: string, bots?: number): Promise<{ ok: boolean; code?: string; error?: string }>;
+  /** add or remove AI opponents; only honoured in practice and private lobbies */
+  setBots(count: number): void;
   joinRoom(code: string): Promise<{ ok: boolean; error?: string }>;
   leaveRoom(): void;
   listLobbies(): Promise<LobbyInfo[]>;

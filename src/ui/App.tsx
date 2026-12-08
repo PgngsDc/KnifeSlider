@@ -268,7 +268,7 @@ export function App() {
           onName={(n) => net.auth(n).then(setProfile)}
           onKnife={(k: KnifeId) => { net.setKnife(k); setProfile({ ...profile, knife: k }); gameRef.current?.setKnife(k); }}
           onPlay={(m: GameMode) => guard(() => net.quickplay(m))}
-          onCreate={(m, mapId, priv) => guard(() => net.createRoom(m, priv, mapId))}
+          onCreate={(m, mapId, priv, bots) => guard(() => net.createRoom(m, priv, mapId, bots))}
           onJoin={(c) => guard(() => net.joinRoom(c))}
           listLobbies={() => net.listLobbies()}
         />

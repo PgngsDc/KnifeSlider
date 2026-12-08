@@ -69,7 +69,7 @@ export function Scoreboard({ room, selfId }: { room: RoomState; selfId: string }
               <tr key={p.id} className={p.id === selfId ? 'me' : ''}>
                 <td>
                   {teams && <span className="teamdot" style={{ background: p.team === 0 ? 'var(--accent2)' : 'var(--accent)' }} />}
-                  {p.name}{!p.connected && <span className="tag" style={{ marginLeft: 8 }}>DC</span>}
+                  {p.name}{p.bot && <span className="tag" style={{ marginLeft: 8 }}>BOT</span>}{!p.connected && !p.bot && <span className="tag" style={{ marginLeft: 8 }}>DC</span>}
                 </td>
                 <td className="num">{p.kills}</td>
                 <td className="num">{p.deaths}</td>
