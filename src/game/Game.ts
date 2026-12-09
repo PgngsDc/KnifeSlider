@@ -16,7 +16,7 @@ import { audio } from './Audio.js';
 
 export type HudState = {
   hp: number; knives: number; alive: boolean; respawnIn: number;
-  speed: number; fps: number; ping: number;
+  speed: number; fps: number; fpsCap: number; ping: number;
   sliding: boolean; sprinting: boolean; airborne: boolean;
   hitMarker: number; lethalMarker: boolean;
   damageDir: { x: number; z: number; t: number }[];
@@ -30,6 +30,7 @@ export type GameOptions = {
   sens: number;
   fov: number;
   quality: 'low' | 'medium' | 'high';
+  fpsCap?: 'auto' | '30' | '60' | 'off';
   onHud: (s: HudState) => void;
   onKill: (k: KillEvent) => void;
   onRoom: (r: RoomState) => void;
@@ -87,15 +88,21 @@ export class Game {
     this.opts = opts;
     this.net = opts.net;
     this.quality = opts.quality;
+    this.fpsCapMode = opts.fpsCap ?? 'auto';
     this.baseFov = opts.fov;
     this.fovCurrent = opts.fov;
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: opts.canvas, antialias: opts.quality !== 'low', powerPreference: 'high-performance', stencil: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, opts.quality === 'high' ? 2 : 1.25));
+    // 2x device pixels means four times the shading work; 1.5 is the point
+    // where the extra sharpness stops being worth it on a 1440p-class screen
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, opts.quality === 'high' ? 1.5 : opts.quality === 'medium' ? 1.15 : 1));
     this.renderer.shadowMap.enabled = opts.quality !== 'low';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // The shadow map is re-rendered on demand, not every frame: the sun does
+    // not move, and the frustum only slides with the player.
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.95;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -104,6 +111,7 @@ export class Game {
     this.camera = new THREE.PerspectiveCamera(opts.fov, 1, 0.05, 900);
     this.effects = new Effects(this.scene);
     this.remotes = new RemotePlayers(this.scene);
+    this.remotes.setQuality(opts.quality);
     this.projectiles = new ProjectileView(this.scene);
     preloadAssets();
     this.vm = new ViewModel(opts.knife, opts.fov);
@@ -196,6 +204,8 @@ export class Game {
     this.mapId = id;
     this.world?.dispose();
     this.world = buildWorld(this.scene, map, this.renderer);
+    this.sky = this.world.root.getObjectByName('sky') ?? null;
+    this.renderer.shadowMap.needsUpdate = true;
     this.collision = collisionFor(map);
     this.vm.setEnvironment(this.scene.environment);
   }
@@ -205,10 +215,11 @@ export class Game {
   setFov(f: number) { this.baseFov = f; this.vm.setFov(f); }
   setQuality(q: GameOptions['quality']) {
     this.quality = q;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.25 : 1));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 1.5 : q === 'medium' ? 1.15 : 1));
     this.renderer.shadowMap.enabled = q !== 'low';
     this.renderer.shadowMap.needsUpdate = true;
     this.post.setQuality(q);
+    this.remotes.setQuality(q);
     this.post.setSize(window.innerWidth, window.innerHeight);
   }
 
@@ -280,12 +291,92 @@ export class Game {
   }
 
   private smoothOffset = new THREE.Vector3();
+  private sky: THREE.Object3D | null = null;
+  private rightScratch = new THREE.Vector3();
+  private shadowTick = 0;
+  private frameAvg = 1 / 60;
+  /** smoothed cost of one frame's work, in ms — pacing-independent */
+  private workAvg = 8;
+  private fpsCapMode: 'auto' | '30' | '60' | 'off' = 'auto';
+  private cap = 60;
+  private capHold = 0;
+  private lastRender = 0;
+
+  setFpsCap(mode: 'auto' | '30' | '60' | 'off') {
+    this.fpsCapMode = mode;
+    this.cap = mode === '30' ? 30 : mode === 'off' ? 0 : 60;
+    this.capHold = 0;
+  }
+
+  /**
+   * Picks 60 or 30 from what the machine can actually deliver. A steady 30 is
+   * far better to play on than a 45 that stutters, so the switch is sticky:
+   * it needs a couple of seconds of evidence either way.
+   */
+  private governFps(workMs: number, dt: number) {
+    this.workAvg += (workMs - this.workAvg) * 0.07;
+    if (this.fpsCapMode !== 'auto') return;
+    // 16.7ms is the 60Hz budget; leave headroom for the browser's own work.
+    // Counted in seconds, not frames, so the reaction time is the same whether
+    // the machine is managing 55fps or 8.
+    if (this.cap === 60 && this.workAvg > 13.5) {
+      this.capHold += dt;
+      if (this.capHold > 1.5) { this.cap = 30; this.capHold = 0; }
+    } else if (this.cap === 30 && this.workAvg < 9) {
+      this.capHold += dt;
+      if (this.capHold > 6) { this.cap = 60; this.capHold = 0; }
+    } else {
+      this.capHold = Math.max(0, this.capHold - dt);
+    }
+  }
+  private stressFor = 0;
+  private easeFor = 0;
+
+  /**
+   * Adaptive quality. Heavy passes are dropped when frames go long and
+   * restored once there is headroom again, so a weak GPU degrades to a
+   * playable picture instead of a slideshow.
+   */
+  private governQuality(dt: number) {
+    this.frameAvg += (dt - this.frameAvg) * 0.1;
+    const level = this.post.effectLevel;
+    // budget is the capped frame time; judge on work done, not wall clock,
+    // or a deliberate 30fps cap would look like permanent stress
+    const budget = this.cap > 0 ? 1000 / this.cap : 16.7;
+
+    if (this.workAvg > budget * 0.92) {
+      this.stressFor += dt; this.easeFor = 0;
+    } else if (this.workAvg < budget * 0.55) {
+      this.easeFor += dt; this.stressFor = 0;
+    } else {
+      this.stressFor = Math.max(0, this.stressFor - dt * 0.5);
+      this.easeFor = Math.max(0, this.easeFor - dt * 0.5);
+    }
+
+    if (this.stressFor > 1.5 && level > 0) {
+      this.post.setEffectLevel((level - 1) as 0 | 1 | 2);
+      this.stressFor = 0;
+    } else if (this.easeFor > 8 && level < 2 && this.quality === 'high') {
+      this.post.setEffectLevel((level + 1) as 0 | 1 | 2);
+      this.easeFor = 0;
+    }
+  }
 
   /* ---------------------------- loop ---------------------------- */
 
   private frame = (now: number) => {
     if (!this.running) return;
     this.raf = requestAnimationFrame(this.frame);
+
+    // Frame pacing. Skipping whole frames keeps the interval even, which reads
+    // as smoother than a free-running rate that wobbles between 40 and 70.
+    if (this.cap > 0) {
+      const interval = 1000 / this.cap - 1.5;   // slack for timer jitter
+      if (now - this.lastRender < interval) return;
+    }
+    this.lastRender = now;
+    const workStart = now;
+
     let dt = (now - this.last) / 1000;
     this.last = now;
     if (dt > 0.1) dt = 0.1;
@@ -307,13 +398,18 @@ export class Game {
     });
 
     // keep the sky dome centred on the camera so it never clips
-    const sky = this.world.root.getObjectByName('sky');
-    if (sky) sky.position.copy(this.camera.position);
+    if (this.sky) this.sky.position.copy(this.camera.position);
     this.world.tick(dt, this.camera.position);
 
+    // shadows at half the frame rate — they are soft and lag imperceptibly
+    this.shadowTick ^= 1;
+    this.renderer.shadowMap.needsUpdate = this.quality !== 'low' && this.shadowTick === 0;
+
+    this.governQuality(dt);
     this.render(dt);
     this.pushHud(dt);
     this.input.endFrame();
+    this.governFps(performance.now() - workStart, dt);
   };
 
   private handleLook() {
@@ -443,7 +539,7 @@ export class Game {
     this.landShake = Math.max(0, this.landShake - dt * 2.2);
     const shake = this.landShake;
 
-    const right = new THREE.Vector3(Math.cos(m.yaw), 0, -Math.sin(m.yaw));
+    const right = this.rightScratch.set(Math.cos(m.yaw), 0, -Math.sin(m.yaw));
     this.camera.position.set(
       m.pos.x + this.smoothOffset.x + right.x * bobX,
       eyeY + this.smoothOffset.y + bobY - shake * 0.35 + (Math.random() - 0.5) * shake * 0.1,
@@ -494,6 +590,7 @@ export class Game {
       respawnIn: this.alive ? 0 : Math.max(0, (this.respawnAt - now) / 1000),
       speed: Math.hypot(this.move.vel.x, this.move.vel.z),
       fps: this.fpsSmooth,
+      fpsCap: this.cap,
       ping: this.net.ping,
       sliding: this.move.sliding,
       sprinting: this.input.held('sprint'),

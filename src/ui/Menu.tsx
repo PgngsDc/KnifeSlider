@@ -6,7 +6,8 @@ import { KnifePreview } from './KnifePreview.js';
 import { SERVER_URL } from '../game/Net.js';
 import { audio } from '../game/Audio.js';
 
-export type Settings = { sens: number; fov: number; quality: 'low' | 'medium' | 'high'; volume: number; invertY: boolean };
+export type FpsCap = 'auto' | '30' | '60' | 'off';
+export type Settings = { sens: number; fov: number; quality: 'low' | 'medium' | 'high'; volume: number; invertY: boolean; fpsCap: FpsCap };
 
 type Props = {
   profile: Profile;
@@ -290,7 +291,16 @@ function SettingsTab(p: Props) {
             <select value={s.quality} onChange={(e) => p.onSettings({ ...s, quality: e.target.value as any })}>
               <option value="low">Low — no shadows, 1× pixel ratio</option>
               <option value="medium">Medium</option>
-              <option value="high">High — shadows, 2× pixel ratio</option>
+              <option value="high">High — shadows, AO, bloom</option>
+            </select>
+          </div>
+          <div className="field">
+            <label>Frame rate</label>
+            <select value={s.fpsCap} onChange={(e) => p.onSettings({ ...s, fpsCap: e.target.value as FpsCap })}>
+              <option value="auto">Auto — 60, drops to 30 on slower machines</option>
+              <option value="60">Locked 60</option>
+              <option value="30">Locked 30</option>
+              <option value="off">Uncapped</option>
             </select>
           </div>
           <div className="field">

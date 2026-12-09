@@ -1,10 +1,29 @@
 import * as THREE from 'three';
 import type { PlayerSnapshot, ProjectileSnapshot, KnifeId } from '../../shared/protocol.js';
 import * as C from '../../shared/constants.js';
+import { Animator, applyPose } from './Animator.js';
 import { cloneSoldier, onAssetsReady, soldierModelsReady, type SoldierRigBones } from './Assets.js';
 import { buildKnife, disposeGroup } from './KnifeModel.js';
 
 const INTERP_DELAY = 110; // ms behind the server, hides jitter
+
+/** One material per (source material, team), shared by every avatar. */
+const teamMats = new Map<string, THREE.MeshStandardMaterial>();
+function teamMaterial(src: THREE.MeshStandardMaterial, team: 0 | 1) {
+  const key = `${src.uuid}:${team}`;
+  let m = teamMats.get(key);
+  if (!m) {
+    m = src.clone();
+    m.color.multiply(new THREE.Color(team === 1 ? 0xd98373 : 0x7fb3e8));
+    teamMats.set(key, m);
+  }
+  return m;
+}
+
+// scratch objects: the pose solve runs for every bone of every player, every
+// frame, and allocating there was feeding the garbage collector
+const poseQ = new THREE.Quaternion();
+const poseE = new THREE.Euler();
 
 type Sample = { t: number; s: PlayerSnapshot };
 
@@ -46,6 +65,8 @@ class Avatar {
   private placeholder: THREE.Object3D[] = [];
   private unsubscribe: (() => void) | null = null;
   buffer: Sample[] = [];
+  anim = new Animator();
+  deadFor = 0;
   phase = 0;
   swing = 0;
   lastHp = C.MAX_HEALTH;
@@ -132,23 +153,22 @@ class Avatar {
 
     for (const o of this.placeholder) o.visible = false;
 
-    // team colour without losing the model's own texturing
-    const tint = new THREE.Color(this.team === 1 ? 0xd98373 : 0x7fb3e8);
+    // Team colour, from a cache keyed by source material and team: a clone per
+    // avatar meant a separate shader program and draw call for every player.
     rig.root.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
-      const src = m.material as THREE.MeshStandardMaterial;
-      const c = src.clone();
-      c.color.multiply(tint);
-      m.material = c;
-      m.castShadow = true;
-      m.receiveShadow = true;
+      m.material = teamMaterial(m.material as THREE.MeshStandardMaterial, this.team);
+      m.castShadow = RemotePlayers.castShadows;
+      m.receiveShadow = false;   // characters never catch their own shadow
     });
 
     // remember the bind pose: every animated angle is applied relative to it
-    for (const b of [rig.pelvis, rig.head, rig.armL, rig.armR, rig.legL, rig.legR]) {
+    for (const b of [rig.pelvis, rig.head, rig.armL, rig.armR, rig.legL, rig.legR,
+                     rig.shinL, rig.shinR, rig.lowerArmL, rig.lowerArmR, rig.chest, rig.spine]) {
       if (b) this.rest.set(b, b.quaternion.clone());
     }
+    if (rig.pelvis) rig.pelvis.userData.restY = rig.pelvis.position.y;
 
     // the model faces +Z; the game's forward is -Z
     rig.root.rotation.y = Math.PI;
@@ -168,8 +188,7 @@ class Avatar {
     if (!bone) return;
     const rest = this.rest.get(bone);
     if (!rest) { bone.rotation.x = x; bone.rotation.z = z; return; }
-    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, 0, z));
-    bone.quaternion.copy(rest).multiply(q);
+    bone.quaternion.copy(rest).multiply(poseQ.setFromEuler(poseE.set(x, 0, z)));
   }
 
   dispose() { this.unsubscribe?.(); }
@@ -193,10 +212,19 @@ class Avatar {
 
 export class RemotePlayers {
   avatars = new Map<string, Avatar>();
+  /** characters are skinned, so shadow-casting them doubles their draw cost */
+  static castShadows = true;
   private names = new Map<string, { name: string; team: 0 | 1; knife: KnifeId }>();
   onDamage?: (id: string, pos: THREE.Vector3) => void;
 
   constructor(private scene: THREE.Scene) {}
+
+  setQuality(q: 'low' | 'medium' | 'high') {
+    RemotePlayers.castShadows = q === 'high';
+    for (const a of this.avatars.values()) {
+      a.group.traverse((o: THREE.Object3D) => { const m = o as THREE.Mesh; if (m.isMesh) m.castShadow = RemotePlayers.castShadows; });
+    }
+  }
 
   setMeta(id: string, name: string, team: 0 | 1, knife: KnifeId) {
     const prev = this.names.get(id);
@@ -257,10 +285,14 @@ export class RemotePlayers {
       const yaw = s.yaw + dYaw * alpha;
       const h = s.h + (e.h - s.h) * alpha;
 
+      // Dead players play a collapse before they disappear, rather than
+      // blinking out of existence mid-stride.
       const dead = (e.st & 16) !== 0;
-      a.group.visible = !dead;
+      a.deadFor = dead ? a.deadFor + dt : 0;
+      const gone = dead && a.deadFor > 2.2;
+      a.group.visible = !gone;
       a.tag.visible = !dead;
-      if (dead) continue;
+      if (gone) continue;
 
       a.group.position.set(x, y, z);
       a.group.rotation.y = yaw;
@@ -272,47 +304,29 @@ export class RemotePlayers {
       const ground = (e.st & 1) !== 0;
       const speed = Math.hypot(e.vx, e.vz);
 
-      // run cycle
-      a.phase += dt * Math.min(speed, 14) * (sliding ? 0 : 1.15);
-      const swingAmt = Math.min(1, speed / C.WALK_SPEED);
-      const sw = Math.sin(a.phase) * 0.8 * swingAmt;
-
-      // One pose solve, applied either to the placeholder limbs or to the
-      // character rig's bones — same numbers, so they animate identically.
-      let legL: number, legR: number, armL: number, armR: number, lean: number;
-      if (sliding) {
-        lean = -0.9;
-        legL = 0.9; legR = 0.3; armL = -1.4; armR = -0.5;
-      } else if (!ground) {
-        lean = 0;
-        legL = -0.5; legR = 0.35; armL = -0.9; armR = -0.5;
-      } else {
-        lean = 0;
-        legL = sw; legR = -sw; armL = -sw * 0.9; armR = sw * 0.6;
-      }
-
-      // attack / throw pose
-      if (e.anim === 1 || e.anim === 2) a.swing = Math.min(1, a.swing + dt * 9);
-      else a.swing = Math.max(0, a.swing - dt * 6);
-      armR += -a.swing * 2.0;
-
+      // ---- animation ----
+      const crouched = h < C.PLAYER_HEIGHT - 0.25;
+      const vyNow = s.vy + (e.vy - s.vy) * alpha;
+      // sideways velocity relative to facing, for the strafe lean
+      const strafe = (e.vx * Math.cos(yaw) - e.vz * Math.sin(yaw)) / C.SPRINT_SPEED;
       const pitch = s.pitch + (e.pitch - s.pitch) * alpha;
+      const pose = a.anim.update({
+        dt, speed, grounded: ground, sliding, crouched,
+        action: (e.anim === 1 ? 1 : e.anim === 2 ? 2 : 0),
+        pitch, strafe, vy: vyNow, dead,
+      });
 
       if (a.rig) {
         a.group.rotation.x = 0;
-        a.rig.root.rotation.x = lean;
-        // the rig's limbs bend on the opposite axis sign to the capsules
-        a.pose(a.rig.legL, -legL);
-        a.pose(a.rig.legR, -legR);
-        a.pose(a.rig.armL, -armL);
-        a.pose(a.rig.armR, -armR, -a.swing * 0.8);
-        a.pose(a.rig.head, pitch * 0.5);
+        a.rig.root.rotation.x = pose.lean;
+        applyPose(a.rig, pose, (b, x, z) => a.pose(b, x, z));
       } else {
-        a.group.rotation.x = lean;
-        a.legL.rotation.x = legL; a.legR.rotation.x = legR;
-        a.armL.rotation.x = armL; a.armR.rotation.x = armR;
-        a.armR.rotation.z = a.swing * 0.8;
-        a.head.rotation.x = -pitch * 0.6;
+        // placeholder capsules: the same solve, fewer joints
+        a.group.rotation.x = pose.lean;
+        a.legL.rotation.x = pose.hipL; a.legR.rotation.x = pose.hipR;
+        a.armL.rotation.x = pose.armL; a.armR.rotation.x = pose.armR;
+        a.armR.rotation.z = pose.armRz;
+        a.head.rotation.x = -pose.head;
       }
 
       // nameplate + health bar, billboarded in world space above the head

@@ -18,6 +18,25 @@ To play with someone else, run the server somewhere both machines can reach and
 open it in both browsers — **Create private lobby** gives a 5-character code,
 or **Find match** puts you in the fullest open lobby for that mode.
 
+## Performance
+
+The renderer targets a steady frame rate rather than the highest one it can
+reach.
+
+- **Frame rate** (Settings -> Video): `Auto` runs at 60 and drops to a locked
+  30 when a frame's measured work exceeds the 60Hz budget for a second and a
+  half, then climbs back when there is headroom. A steady 30 plays better than
+  a 45 that wobbles. `Locked 30`, `Locked 60` and `Uncapped` override it.
+- **Adaptive effects**: ambient occlusion and bloom are dropped automatically
+  when frames run long, and restored when they do not, independently of the
+  quality setting.
+- **Quality**: `high` adds shadows, half-res AO and bloom at 1.5x device
+  pixels; `medium` keeps shadows and the grade pass; `low` skips the post
+  chain entirely and renders straight to the canvas.
+- Shadows re-render every other frame from a 36m frustum that follows the
+  player; characters only cast them on `high`.
+
+
 ## Architecture
 
 ```

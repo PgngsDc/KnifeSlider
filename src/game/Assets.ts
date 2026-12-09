@@ -24,6 +24,12 @@ export type SoldierRigBones = {
   armR: THREE.Object3D | null;
   legL: THREE.Object3D | null;
   legR: THREE.Object3D | null;
+  shinL: THREE.Object3D | null;
+  shinR: THREE.Object3D | null;
+  lowerArmL: THREE.Object3D | null;
+  lowerArmR: THREE.Object3D | null;
+  chest: THREE.Object3D | null;
+  spine: THREE.Object3D | null;
   handR: THREE.Object3D | null;
 };
 
@@ -172,7 +178,7 @@ async function loadSoldiers() {
     wrap.add(c);
     wrap.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; }
+      if (m.isMesh) { m.castShadow = true; m.receiveShadow = false; }
     });
     return wrap;
   });
@@ -221,6 +227,12 @@ export function cloneSoldier(variant: number): SoldierRigBones | null {
     armR: find(/^DEF-armR/i),
     legL: find(/^DEF-legL/i),
     legR: find(/^DEF-legR/i),
+    shinL: find(/^DEF-shin-?L/i),
+    shinR: find(/^DEF-shin-?R/i),
+    lowerArmL: find(/^DEF-lowerarmL/i),
+    lowerArmR: find(/^DEF-lowerarmR/i),
+    chest: find(/^DEF-Chest/i),
+    spine: find(/^DEF-spine/i),
     handR: find(/^DEF-handR/i),
   };
 }

@@ -167,7 +167,7 @@ export function Hud({
 
       <div style={{ position: 'absolute', left: 34, top: 24, display: 'flex', gap: 10 }}>
         <span className="pill"><i className="dot" style={{ background: hud.ping < 80 ? 'var(--good)' : hud.ping < 160 ? 'var(--warn)' : 'var(--accent)' }} />{Math.round(hud.ping)} ms</span>
-        <span className="pill">{Math.round(hud.fps)} fps</span>
+        <span className="pill">{Math.round(hud.fps)} fps{hud.fpsCap ? ` · cap ${hud.fpsCap}` : ''}</span>
       </div>
 
       {!hud.alive && deadBy && (

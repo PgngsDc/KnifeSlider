@@ -223,6 +223,7 @@ export function buildWorld(scene: THREE.Scene, map: GameMap, renderer?: THREE.We
 
   const sunOffset = new THREE.Vector3(...map.sun.dir).normalize().multiplyScalar(90);
   let dustT = 0;
+  let dustSkip = 0;
 
   return {
     root,
@@ -232,14 +233,18 @@ export function buildWorld(scene: THREE.Scene, map: GameMap, renderer?: THREE.We
       sun.target.position.copy(camPos);
       sun.target.updateMatrixWorld();
 
-      // dust drifts and slowly recycles around the camera so it is always
-      // visible without needing a particle for every cubic metre of the map
+      // Dust drifts and slowly recycles. Stepped every third frame with the
+      // accumulated time: nobody can see a mote move at 60Hz, and this is a
+      // CPU buffer rewrite plus an upload every time it runs.
       dustT += dt;
+      dustSkip = (dustSkip + 1) % 3;
+      if (dustSkip !== 0) return;
+      const step = dt * 3;
       const a = dustGeo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < dustCount; i++) {
-        const y = a.getY(i) + Math.sin(dustT * 0.6 + i) * dt * 0.12 + dt * 0.05;
+        const y = a.getY(i) + Math.sin(dustT * 0.6 + i) * step * 0.12 + step * 0.05;
         a.setY(i, y > 7 ? 0.2 : y);
-        a.setX(i, a.getX(i) + Math.sin(dustT * 0.3 + i * 0.7) * dt * 0.08);
+        a.setX(i, a.getX(i) + Math.sin(dustT * 0.3 + i * 0.7) * step * 0.08);
       }
       a.needsUpdate = true;
     },

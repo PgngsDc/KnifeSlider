@@ -9,7 +9,7 @@ import { Hud } from './Hud.js';
 import { MODE_INFO, type GameMode, type KillEvent, type KnifeId, type Profile, type RoomState } from '../../shared/protocol.js';
 import { getMap } from '../../shared/maps.js';
 
-const DEFAULT_SETTINGS: Settings = { sens: 1, fov: 95, quality: 'high', volume: 0.7, invertY: false };
+const DEFAULT_SETTINGS: Settings = { sens: 1, fov: 95, quality: 'high', volume: 0.7, invertY: false, fpsCap: 'auto' };
 
 const loadSettings = (): Settings => {
   try { return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('edge_settings') ?? '{}') }; }
@@ -17,7 +17,7 @@ const loadSettings = (): Settings => {
 };
 
 const EMPTY_HUD: HudState = {
-  hp: 100, knives: 1, alive: true, respawnIn: 0, speed: 0, fps: 0, ping: 0,
+  hp: 100, knives: 1, alive: true, respawnIn: 0, speed: 0, fps: 0, fpsCap: 60, ping: 0,
   sliding: false, sprinting: false, airborne: false, hitMarker: 0, lethalMarker: false,
   damageDir: [], locked: false,
 };
@@ -107,6 +107,7 @@ export function App() {
       g.setSens(settings.sens);
       g.setFov(settings.fov);
       g.setQuality(settings.quality);
+      g.setFpsCap(settings.fpsCap);
       g.input.invertY = settings.invertY;
     }
   }, [settings]);
@@ -133,6 +134,7 @@ export function App() {
       sens: settings.sens,
       fov: settings.fov,
       quality: settings.quality,
+      fpsCap: settings.fpsCap,
       onHud: setHud,
       onKill: () => {},
       onRoom: (r) => setRoom(r),
