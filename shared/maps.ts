@@ -74,9 +74,11 @@ export const FOUNDRY: GameMap = {
   id: 'foundry',
   name: 'Foundry',
   blurb: 'Open-roof industrial arena. Catwalk rotations and low slide lanes.',
-  sky: { top: 0x263048, bottom: 0x11151f, fog: 0x151a25, fogNear: 40, fogFar: 180 },
-  sun: { dir: [0.4, 1, 0.25], color: 0xffd9b0, intensity: 2.6 },
-  ambient: { sky: 0x8aa3c8, ground: 0x4a4038, intensity: 2.3 },
+  // Dusk: a deep teal sky against warm sodium lamps. The sun sits low so the
+  // long shadows read, and the fog is tinted to the sky instead of grey.
+  sky: { top: 0x1d3a5c, bottom: 0x3c4f63, fog: 0x2a3a4d, fogNear: 55, fogFar: 230 },
+  sun: { dir: [0.55, 0.42, 0.3], color: 0xffc98a, intensity: 3.4 },
+  ambient: { sky: 0x6f93c8, ground: 0x5a4a38, intensity: 1.0 },
   bounds: { min: [-36, -8, -36], max: [36, 30, 36] },
   boxes: foundryBoxes,
   spawns: [
@@ -143,9 +145,9 @@ export const DUNE: GameMap = {
   id: 'dune',
   name: 'Dune Court',
   blurb: 'Open sunlit rooftops. Long jumps, rooftop rotations, big air.',
-  sky: { top: 0x3f6ea8, bottom: 0xe0b584, fog: 0xd9b48a, fogNear: 60, fogFar: 260 },
-  sun: { dir: [-0.55, 0.78, 0.3], color: 0xfff0d2, intensity: 2.2 },
-  ambient: { sky: 0x9ec4f0, ground: 0xb08a5e, intensity: 1.35 },
+  sky: { top: 0x2f6fc0, bottom: 0xf0c796, fog: 0xe8c49a, fogNear: 80, fogFar: 300 },
+  sun: { dir: [-0.5, 0.72, 0.3], color: 0xfff1d6, intensity: 3.2 },
+  ambient: { sky: 0x8fbdf0, ground: 0xc79a62, intensity: 1.25 },
   bounds: { min: [-40, -8, -40], max: [40, 40, 40] },
   boxes: duneBoxes,
   spawns: [
@@ -183,9 +185,10 @@ export const VAULT: GameMap = {
   id: 'vault',
   name: 'Vault',
   blurb: 'Compact duel arena. No corners to hide in.',
-  sky: { top: 0x1f2534, bottom: 0x101319, fog: 0x12151d, fogNear: 28, fogFar: 110 },
-  sun: { dir: [0.2, 1, -0.4], color: 0xcfe0ff, intensity: 2.3 },
-  ambient: { sky: 0x7e93b8, ground: 0x3c4048, intensity: 2.2 },
+  // Indoors: a cold skylight wash from above, everything else from the lamps.
+  sky: { top: 0x27324a, bottom: 0x161b26, fog: 0x1a2130, fogNear: 34, fogFar: 130 },
+  sun: { dir: [0.2, 1, -0.4], color: 0xbcd4ff, intensity: 1.5 },
+  ambient: { sky: 0x6d85ad, ground: 0x45474f, intensity: 1.1 },
   bounds: { min: [-20, -8, -20], max: [20, 24, 20] },
   boxes: vaultBoxes,
   spawns: [

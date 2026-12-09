@@ -148,7 +148,7 @@ export class RoomCore {
   }
 
   /** Adds an AI player. Difficulty 0..1 scales aim, reaction and movement. */
-  private botSkill: number = BOT_SKILLS.normal;
+  private botSkill: number = BOT_SKILLS.easy;
 
   addBot(skill = this.botSkill): RoomPlayer {
     const map = getMap(this.mapId);

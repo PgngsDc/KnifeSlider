@@ -51,9 +51,9 @@ export const BOT_NAMES = [
 
 /** Named difficulty tiers; `skill` is 0..1 and scales every reflex below. */
 export const BOT_SKILLS = {
-  easy: 0.25,
-  normal: 0.55,
-  hard: 0.8,
+  easy: 0.2,
+  normal: 0.45,
+  hard: 0.75,
   elite: 1,
 } as const;
 export type BotSkillName = keyof typeof BOT_SKILLS;
@@ -62,10 +62,13 @@ const TAU = Math.PI * 2;
 const wrap = (a: number) => { while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU; return a; };
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 
-/** Vision cone, in radians from the bot's facing. Bots cannot see behind them. */
-const VIEW_HALF = 1.45;          // ~83°, a touch wider than the player's FOV
-const MEMORY_TIME = 2.6;         // seconds a bot keeps chasing a target it lost
-const NOTICE_RANGE = 70;
+/**
+ * Perception and reflexes, by skill. A weak bot does not just aim worse: it
+ * notices you later, from closer, loses track of you sooner, turns slower and
+ * hesitates before it commits to a swing.
+ */
+const VIEW_HALF = 1.3;           // ~75°, narrower than the player's own FOV
+const MEMORY_TIME = 2.2;         // seconds a bot keeps chasing a target it lost
 
 export class BotBrain {
   private yaw = Math.random() * TAU;
@@ -98,8 +101,15 @@ export class BotBrain {
   private aggression = 0.55 + Math.random() * 0.45;
   private patience = 0.5 + Math.random() * 0.8;
 
+  private swingCd = 0;
+  private commit = 0;
+  private noticeRange = 30;
+
   /** skill 0..1 — aim accuracy, reaction time, movement tricks */
-  constructor(public skill: number, private wanderPoints: { x: number; z: number }[]) {}
+  constructor(public skill: number, private wanderPoints: { x: number; z: number }[]) {
+    // easy bots only notice you at about 25m; elite ones across the map
+    this.noticeRange = 22 + this.skill * 48;
+  }
 
   /** The room calls this when something hurts the bot, so it can turn and fight. */
   onDamaged(fromX: number, fromZ: number, attackerId: string | null, selfX: number, selfZ: number) {
@@ -107,7 +117,7 @@ export class BotBrain {
       // being hit from off-screen is exactly when a human spins around
       this.targetId = attackerId;
       this.retarget = 0.8;
-      this.reaction = 0.22 * (1 - this.skill) + 0.05;
+      this.reaction = 0.45 * (1 - this.skill) + 0.08;
     }
     this.memX = fromX; this.memZ = fromZ; this.memAge = 0;
     const want = Math.atan2(-(fromX - selfX), -(fromZ - selfZ));
@@ -117,7 +127,7 @@ export class BotBrain {
 
   /** Slow, continuous aim error in radians. Larger and slower for weak bots. */
   private aimDrift(scale: number) {
-    const amp = (10 * (1 - this.skill) + 1.1) * (Math.PI / 180) * scale;
+    const amp = (18 * (1 - this.skill) + 1.6) * (Math.PI / 180) * scale;
     const t = this.driftT;
     const rate = 1.1 + this.skill * 1.6;
     return (Math.sin(t * rate + this.driftPhase[0]) * 0.6 +
@@ -129,6 +139,7 @@ export class BotBrain {
     this.retarget -= dt;
     this.throwCd -= dt;
     this.strafeFor -= dt;
+    this.swingCd -= dt;
     this.jumpFor -= dt;
     this.slideFor -= dt;
     this.slideCd -= dt;
@@ -141,7 +152,7 @@ export class BotBrain {
     // ---- pick a target from what it can actually perceive ----
     const perceives = (t: BotTarget) => {
       const d = Math.hypot(t.x - self.x, t.z - self.z);
-      if (d > NOTICE_RANGE) return false;
+      if (d > this.noticeRange) return false;
       if (d > 3) {
         // behind the bot? it has not seen you yet
         const ang = Math.abs(wrap(Math.atan2(-(t.x - self.x), -(t.z - self.z)) - this.yaw));
@@ -167,7 +178,7 @@ export class BotBrain {
         if (score > bestScore) { bestScore = score; best = t; }
       }
       if (best) {
-        if (this.targetId !== best.id) this.reaction = 0.3 * (1 - this.skill) + 0.05;
+        if (this.targetId !== best.id) this.reaction = 0.55 * (1 - this.skill) + 0.08;
         this.targetId = best.id;
         this.memX = best.x; this.memZ = best.z; this.memAge = 0;
       } else if (!keepCurrent) {
@@ -210,6 +221,12 @@ export class BotBrain {
         } else if (dist > 2.2) {
           mz = 1;
           sprint = dist > 5.5;
+          // weaker bots lose the thread now and then and drift off the chase
+          if (this.skill < 0.7 && Math.random() < dt * (0.5 - this.skill * 0.5)) {
+            this.strafe *= -1;
+            this.strafeFor = 0.5;
+            mx = this.strafe * 0.8;
+          }
           // slide to close long gaps, like a human would
           if (dist > 9 && self.onGround && self.speed > C.WALK_SPEED * 0.9 && this.slideCd <= 0 &&
               Math.random() < 0.6 * dt * (2 + this.skill * 6)) {
@@ -230,15 +247,29 @@ export class BotBrain {
         if (this.slideFor > 0) crouch = true;
 
         const facing = Math.abs(wrap(Math.atan2(-dx, -dz) - this.yaw));
-        // melee when close and roughly on target
-        if (visible && dist < C.MELEE_RANGE * 0.88 && facing < 0.55) melee = true;
+
+        // Melee: a bot lines the swing up, waits out a wind-up and then its
+        // own cooldown, so a player who keeps moving can beat it to the punch.
+        const inReach = visible && dist < C.MELEE_RANGE * 0.82 && facing < 0.4;
+        if (!inReach) {
+          this.commit = 0;                                   // lost the line
+        } else if (this.commit === 0 && this.swingCd <= 0) {
+          this.commit = 0.42 * (1 - this.skill) + 0.08;      // start winding up
+        } else if (this.commit > 0) {
+          this.commit -= dt;
+          if (this.commit <= 0) {
+            melee = true;
+            this.commit = 0;
+            this.swingCd = 0.9 - this.skill * 0.35;
+          }
+        }
 
         // throw at mid range with a clear line, leading a moving target
-        const throwOk = self.knives > 0 && visible && this.throwCd <= 0 &&
-                        dist > (hurt ? 3 : 5) && dist < 30 && facing < 0.3;
-        if (throwOk && Math.random() < (0.25 + this.skill * 0.55) * this.aggression) {
+        const throwOk = self.knives > 0 && visible && this.throwCd <= 0 && this.skill > 0.3 &&
+                        dist > (hurt ? 3 : 6) && dist < 22 && facing < 0.22;
+        if (throwOk && Math.random() < (0.1 + this.skill * 0.4) * this.aggression) {
           doThrow = true;
-          this.throwCd = 2.3 - this.skill * 1.1;
+          this.throwCd = 4.5 - this.skill * 2.2;
         }
 
         // dodge jumps while duelling
@@ -268,7 +299,8 @@ export class BotBrain {
     }
 
     // ---- turn toward the wish angle at a human-ish rate ----
-    const turnRate = 4 + this.skill * 7;
+    // a weak bot cannot whip around to track a player circling it
+    const turnRate = 2.4 + this.skill * 6.5;
     this.yaw += wrap(wishYaw - this.yaw) * Math.min(1, dt * turnRate);
     this.yaw = wrap(this.yaw);
 

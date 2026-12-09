@@ -115,6 +115,67 @@ async function loadKnife() {
   fire();
 }
 
+/**
+ * The exported rig has every DEF- bone as a flat sibling under the root: there
+ * is no chain, so rotating a shoulder leaves the forearm hanging in mid-air
+ * and the mesh tears. Rebuild the hierarchy before anything animates it.
+ *
+ * `attach` preserves each bone's world transform, so the bind pose — and the
+ * skeleton's bind inverses, which are world-space — come through untouched.
+ */
+function buildBoneHierarchy(root: THREE.Object3D) {
+  const bones = new Map<string, THREE.Object3D>();
+  root.traverse((o) => { if ((o as THREE.Bone).isBone) bones.set(o.name, o); });
+  const find = (re: RegExp) => [...bones.values()].find((b) => re.test(b.name)) ?? null;
+  const all = (re: RegExp) => [...bones.values()].filter((b) => re.test(b.name));
+
+  const pelvis = find(/^DEF-pelvis/i);
+  if (!pelvis) return;
+
+  // parent -> children, ordered from the hips outwards so each `attach` sees a
+  // parent that is already in its final place
+  const links: [THREE.Object3D | null, THREE.Object3D[]][] = [];
+  const spine = find(/^DEF-spine/i);
+  const chest = find(/^DEF-Chest/i);
+  const neck = find(/^DEF-neck/i);
+  const head = find(/^DEF-head/i);
+  links.push([pelvis, spine ? [spine] : []]);
+  links.push([spine ?? pelvis, chest ? [chest] : []]);
+  links.push([chest ?? pelvis, neck ? [neck] : []]);
+  links.push([neck ?? chest, head ? [head] : []]);
+
+  for (const side of ['L', 'R'] as const) {
+    const shoulder = find(new RegExp(`^DEF-shoulder${side}`, 'i'));
+    const arm = find(new RegExp(`^DEF-arm${side}`, 'i'));
+    const lower = find(new RegExp(`^DEF-lowerarm${side}`, 'i'));
+    const hand = find(new RegExp(`^DEF-hand${side}`, 'i'));
+    const fingers = all(new RegExp(`^DEF-finger\\d+${side}`, 'i'));
+    const leg = find(new RegExp(`^DEF-leg${side}`, 'i'));
+    const shin = find(new RegExp(`^DEF-shin-?${side}`, 'i'));
+    const foot = find(new RegExp(`^DEF-foot${side}`, 'i'));
+    const toes = find(new RegExp(`^DEF-toes${side}`, 'i'));
+    links.push([chest ?? pelvis, shoulder ? [shoulder] : []]);
+    links.push([shoulder ?? chest, arm ? [arm] : []]);
+    links.push([arm, lower ? [lower] : []]);
+    links.push([lower ?? arm, hand ? [hand] : []]);
+    links.push([hand, fingers]);
+    links.push([pelvis, leg ? [leg] : []]);
+    links.push([leg, shin ? [shin] : []]);
+    links.push([shin ?? leg, foot ? [foot] : []]);
+    links.push([foot ?? shin, toes ? [toes] : []]);
+  }
+
+  root.updateMatrixWorld(true);
+  for (const [parent, children] of links) {
+    if (!parent) continue;
+    for (const c of children) {
+      if (!c || c === parent || parent === c.parent) continue;
+      parent.attach(c);           // keeps the world transform, rewrites the local
+    }
+  }
+  root.updateMatrixWorld(true);
+}
+
 async function loadSoldiers() {
   const gltf = await new GLTFLoader().loadAsync(url('soldiers.glb'));
   // The file holds two characters side by side under one parent. Each has its
@@ -168,6 +229,8 @@ async function loadSoldiers() {
     const size = new THREE.Vector3(); box.getSize(size);
     const k = PLAYER_HEIGHT / Math.max(size.y, 0.001);
     const mid = new THREE.Vector3(); box.getCenter(mid);
+
+    buildBoneHierarchy(c);
 
     const wrap = new THREE.Group();
     c.scale.multiplyScalar(k);

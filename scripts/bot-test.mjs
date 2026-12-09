@@ -21,7 +21,7 @@ await new Promise((r) => c.on('connect', r));
 await new Promise((r) => c.emit('auth', { name: 'BotTester', token: null }, r));
 
 const created = await new Promise((r) =>
-  c.emit('createRoom', { mode: 'practice', isPrivate: true, bots: 3 }, r));
+  c.emit('createRoom', { mode: 'practice', isPrivate: true, bots: 3, botSkill: 1 }, r));
 check(created.ok, 'created a practice room with bots', `code=${created.code}`);
 
 let room = null;
@@ -38,7 +38,8 @@ check(room.players.filter((p) => !p.bot).length === 1, 'exactly one human in the
 check(room.phase === 'live', 'match goes live with one human plus bots', `phase=${room.phase}`);
 
 const first = snaps.at(-1);
-await wait(9000);
+// bots hesitate before swinging and have a cooldown, so give them room to fight
+await wait(26000);
 const last = snaps.at(-1);
 
 const movedBots = bots.filter((b) => {
@@ -47,7 +48,7 @@ const movedBots = bots.filter((b) => {
   return a && z && Math.hypot(z.x - a.x, z.z - a.z) > 3;
 });
 check(movedBots.length === bots.length, 'every bot navigated the map', `${movedBots.length}/${bots.length} moved >3m`);
-check(kills.length > 0, 'bots landed server-validated kills', `${kills.length} kills`);
+check(kills.length > 0, 'elite bots landed server-validated kills', `${kills.length} kills`);
 check(room.players.some((p) => p.bot && p.kills > 0), 'bot kills are scored on the scoreboard',
   room.players.filter((p) => p.bot).map((p) => `${p.name} ${p.kills}/${p.deaths}`).join(', '));
 

@@ -66,7 +66,7 @@ function PlayTab(p: Props) {
   const [lobbies, setLobbies] = useState<LobbyInfo[]>([]);
   const [mapId, setMapId] = useState<string>('');
   const [bots, setBots] = useState(3);
-  const [botSkill, setBotSkill] = useState<BotSkillName>('normal');
+  const [botSkill, setBotSkill] = useState<BotSkillName>('easy');
 
   useEffect(() => {
     let alive = true;

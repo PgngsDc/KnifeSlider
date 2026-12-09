@@ -17,6 +17,8 @@ export type AnimInput = {
   grounded: boolean;
   sliding: boolean;
   crouched: boolean;
+  /** collision height over standing height — crouch and slide shrink it */
+  heightFrac: number;
   /** 0 none, 1 melee, 2 throw */
   action: 0 | 1 | 2;
   dead: boolean;
@@ -33,6 +35,8 @@ export type Pose = {
   armL: number; armR: number;
   elbowL: number; elbowR: number;
   armRz: number;
+  /** arms held out from the body — keeps elbows from clipping the chest */
+  armSpread: number;
   chest: number; chestTwist: number;
   lean: number;
   head: number;
@@ -53,7 +57,7 @@ export class Animator {
 
   pose: Pose = {
     hipL: 0, hipR: 0, kneeL: 0, kneeR: 0,
-    armL: 0, armR: 0, elbowL: 0, elbowR: 0, armRz: 0,
+    armL: 0, armR: 0, elbowL: 0, elbowR: 0, armRz: 0, armSpread: 0,
     chest: 0, chestTwist: 0, lean: 0, head: 0, bob: 0,
   };
 
@@ -98,6 +102,7 @@ export class Animator {
     t.elbowL = damp(t.elbowL, target.elbowL, k, dt);
     t.elbowR = damp(t.elbowR, target.elbowR, k * 1.6, dt);
     t.armRz = damp(t.armRz, target.armRz, k * 1.6, dt);
+    t.armSpread = damp(t.armSpread, target.armSpread, k, dt);
     t.chest = damp(t.chest, target.chest, 10, dt);
     t.chestTwist = damp(t.chestTwist, target.chestTwist, 12, dt);
     t.lean = damp(t.lean, target.lean, 8, dt);
@@ -113,11 +118,12 @@ export class Animator {
 
     if (i.sliding) {
       // trailing leg tucked under, lead leg out, body laid back over the hips
-      p.lean = 0.8;
-      p.hipL = -1.25; p.kneeL = -0.2;     // lead leg thrown forward
-      p.hipR = 0.35; p.kneeR = -1.7;      // trailing leg folded under
-      p.armL = -1.2; p.elbowL = -0.9;
-      p.armR = -0.45; p.elbowR = -0.6;
+      p.lean = -0.5;                      // torso laid back over the hips
+      p.hipL = -1.0; p.kneeL = -0.25;     // lead leg thrown forward
+      p.hipR = 0.15; p.kneeR = -1.7;      // trailing leg folded under
+      p.armL = -1.3; p.elbowL = -1.0;
+      p.armR = -0.3; p.elbowR = -0.9;
+      p.armSpread = 0.35;
       p.chest = 0.25; p.chestTwist = 0.2;
       p.bob = -0.18;
     } else if (!i.grounded) {
@@ -128,8 +134,9 @@ export class Animator {
       p.kneeL = lerp(-1.3, -0.45, (falling + 1) / 2);
       p.hipR = lerp(-0.2, 0.3, (falling + 1) / 2);
       p.kneeR = -0.5;
-      p.armL = -1.15; p.elbowL = -0.7;
-      p.armR = -0.5; p.elbowR = -0.65;
+      p.armL = -1.15; p.elbowL = -0.8;
+      p.armR = -0.75; p.elbowR = -1.0;
+      p.armSpread = 0.25;
       p.chest = 0.05;
       p.bob = 0;
     } else if (moving) {
@@ -142,34 +149,39 @@ export class Animator {
       p.kneeR = -Math.max(0, c * 0.5 + 0.35) * (0.7 + run);
       p.armL = -s * (0.45 + run * 0.55);
       p.armR = s * (0.3 + run * 0.3);
-      p.elbowL = -0.55 - run * 0.45;
-      p.elbowR = -0.75;
+      p.elbowL = -0.7 - run * 0.5;
+      p.elbowR = -1.0;
+      p.armSpread = 0.12;
       p.chest = 0.06 + run * 0.22;             // lean into the run
       p.chestTwist = -s * 0.16;
       p.lean = 0;
       p.head = -(0.06 + run * 0.2);            // keep the eyes on the horizon
       p.bob = Math.abs(s) * -0.035 * (0.5 + run);
     } else {
-      // idle: slow breathing and a little weapon-hand drift
+      // idle: a knife-fighter's guard, breathing, with a little hand drift
       const b = Math.sin(this.idleT * 1.6);
       p.hipL = 0.02 * b; p.hipR = -0.02 * b;
-      p.kneeL = -0.05; p.kneeR = -0.08;
-      p.armL = -0.08 + b * 0.03;
-      p.armR = -0.12 + Math.sin(this.idleT * 1.1 + 1) * 0.05;
-      p.elbowL = -0.35; p.elbowR = -0.85;
-      p.chest = 0.02 + b * 0.02;
-      p.chestTwist = 0;
+      p.kneeL = -0.12; p.kneeR = -0.16;
+      p.armL = -0.3 + b * 0.03;
+      p.armR = -0.45 + Math.sin(this.idleT * 1.1 + 1) * 0.05;
+      p.elbowL = -0.7; p.elbowR = -1.15;
+      p.armSpread = 0.18;
+      p.chest = 0.06 + b * 0.02;
+      p.chestTwist = -0.12;
       p.lean = 0;
       p.head = 0;
       p.bob = b * 0.012;
     }
 
-    if (i.crouched) {
+    if (i.crouched && !i.sliding) {
       p.hipL -= 0.75; p.hipR -= 0.75;
       p.kneeL -= 0.95; p.kneeR -= 0.95;
       p.chest += 0.3;
-      p.bob -= 0.1;
     }
+
+    // Drop the hips to match the collision height instead of scaling the whole
+    // model down, which squashed the character like a cartoon.
+    p.bob -= (1 - Math.max(0.4, Math.min(1, i.heightFrac))) * 1.15;
 
     // landing squash, on top of whatever the body is doing
     if (this.landT > 0) {
@@ -202,17 +214,20 @@ export class Animator {
     if (this.action === 1) {
       // melee: wind up behind the shoulder, then whip across the body
       const w = this.swing;
-      const arc = w < 0.3 ? -(w / 0.3) * 0.9 : -0.9 + ((w - 0.3) / 0.7) * 3.4;
+      // a diagonal slash: back and out, then down across the body
+      const arc = w < 0.28 ? -(w / 0.28) * 1.5 : -1.5 + ((w - 0.28) / 0.72) * 3.9;
       p.armR = arc;
-      p.elbowR = -1.1 + Math.min(1, w * 2.2) * 0.9;
-      p.armRz = Math.sin(w * Math.PI) * 0.9;
-      p.chestTwist += Math.sin(w * Math.PI) * 0.45;
+      p.elbowR = -1.3 + Math.min(1, w * 2.2) * 1.15;
+      p.armRz = Math.sin(w * Math.PI) * 1.1;
+      p.armSpread = Math.sin(w * Math.PI) * 0.5;
+      p.chestTwist += Math.sin(Math.min(1, w * 1.4) * Math.PI) * 0.7;
+      p.chest += Math.sin(w * Math.PI) * 0.15;
     } else if (this.action === 2) {
       // throw: overhand — load behind the head, release forward
       const w = this.swing;
-      const arc = w < 0.45 ? -(w / 0.45) * 1.9 : -1.9 + ((w - 0.45) / 0.55) * 4.2;
+      const arc = w < 0.45 ? -(w / 0.45) * 2.3 : -2.3 + ((w - 0.45) / 0.55) * 4.9;
       p.armR = arc;
-      p.elbowR = -1.5 + Math.min(1, w * 1.8) * 1.4;
+      p.elbowR = -1.7 + Math.min(1, w * 1.8) * 1.7;
       p.armRz = Math.sin(w * Math.PI) * 0.5;
       p.chestTwist += Math.sin(w * Math.PI) * 0.6;
       p.chest += Math.sin(w * Math.PI) * 0.18;
@@ -222,17 +237,78 @@ export class Animator {
   }
 }
 
-/** Applies a solved pose to a rigged character. */
-export function applyPose(rig: SoldierRigBones, p: Pose, set: (b: THREE.Object3D | null, x: number, z?: number) => void) {
-  set(rig.legL, -p.hipL);
-  set(rig.legR, -p.hipR);
-  set(rig.shinL, -p.kneeL);
-  set(rig.shinR, -p.kneeR);
-  set(rig.armL, -p.armL);
-  set(rig.armR, -p.armR, -p.armRz);
-  set(rig.lowerArmL, -p.elbowL);
-  set(rig.lowerArmR, -p.elbowR);
-  set(rig.chest, -p.chest, -p.chestTwist);
-  set(rig.head, p.head);
-  if (rig.pelvis) rig.pelvis.position.y = (rig.pelvis.userData.restY ?? rig.pelvis.position.y) + p.bob;
+/**
+ * Applies a solved pose to a character rig.
+ *
+ * Rigify bones do not share a convention: the legs swing around local -X, the
+ * left arm around local +Z, the right arm around a mix of both. Assuming a
+ * single axis produced limbs that splayed sideways instead of swinging. So the
+ * bind pose is measured once per bone and the character-space right/up axes
+ * are converted into that bone's own space; every angle is then applied about
+ * the axis that actually swings the limb.
+ */
+type BoundBone = {
+  bone: THREE.Object3D;
+  rest: THREE.Quaternion;
+  swing: THREE.Vector3;   // local axis for forward/back rotation
+  side: THREE.Vector3;    // local axis for sideways rotation
+  twist: THREE.Vector3;   // local axis for twist around the body's up
+};
+
+const _q = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
+const _inv = new THREE.Quaternion();
+
+export class RigPoser {
+  private bones = new Map<string, BoundBone>();
+  private pelvisRestY = 0;
+
+  constructor(private rig: SoldierRigBones) {
+    // measure with the root unrotated, so the axes are in character space
+    rig.root.updateMatrixWorld(true);
+    const names: (keyof SoldierRigBones)[] = [
+      'pelvis', 'head', 'armL', 'armR', 'legL', 'legR',
+      'shinL', 'shinR', 'lowerArmL', 'lowerArmR', 'chest', 'spine',
+    ];
+    for (const n of names) {
+      const bone = rig[n] as THREE.Object3D | null;
+      if (!bone) continue;
+      bone.getWorldQuaternion(_q);
+      _inv.copy(_q).invert();
+      this.bones.set(n, {
+        bone,
+        rest: bone.quaternion.clone(),
+        swing: new THREE.Vector3(1, 0, 0).applyQuaternion(_inv).normalize(),
+        side: new THREE.Vector3(0, 0, 1).applyQuaternion(_inv).normalize(),
+        twist: new THREE.Vector3(0, 1, 0).applyQuaternion(_inv).normalize(),
+      });
+    }
+    if (rig.pelvis) this.pelvisRestY = rig.pelvis.position.y;
+  }
+
+  private set(name: string, swing: number, side = 0, twist = 0) {
+    const b = this.bones.get(name);
+    if (!b) return;
+    b.bone.quaternion.copy(b.rest).multiply(_q.setFromAxisAngle(b.swing, swing));
+    if (side) b.bone.quaternion.multiply(_q2.setFromAxisAngle(b.side, side));
+    if (twist) b.bone.quaternion.multiply(_q2.setFromAxisAngle(b.twist, twist));
+  }
+
+  apply(p: Pose) {
+    // Lean belongs on the spine, not the root or the pelvis: the root carries
+    // the player's yaw (which would mirror the lean by facing), and the pelvis
+    // carries the legs, so leaning there swings the feet off the floor.
+    this.set('spine', p.lean);
+    this.set('legL', p.hipL);
+    this.set('legR', p.hipR);
+    this.set('shinL', p.kneeL);
+    this.set('shinR', p.kneeR);
+    this.set('armL', p.armL, p.armSpread);
+    this.set('armR', p.armR, -p.armSpread + p.armRz);
+    this.set('lowerArmL', p.elbowL);
+    this.set('lowerArmR', p.elbowR);
+    this.set('chest', p.chest, 0, p.chestTwist);
+    this.set('head', p.head);
+    if (this.rig.pelvis) this.rig.pelvis.position.y = this.pelvisRestY + p.bob;
+  }
 }

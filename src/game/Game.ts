@@ -104,7 +104,7 @@ export class Game {
     // not move, and the frustum only slides with the player.
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.95;
+    this.renderer.toneMappingExposure = 1.02;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.autoClear = false;
 
@@ -204,6 +204,7 @@ export class Game {
     this.mapId = id;
     this.world?.dispose();
     this.world = buildWorld(this.scene, map, this.renderer);
+    this.vm.setMapLight(map);
     this.sky = this.world.root.getObjectByName('sky') ?? null;
     this.renderer.shadowMap.needsUpdate = true;
     this.collision = collisionFor(map);

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { PlayerSnapshot, ProjectileSnapshot, KnifeId } from '../../shared/protocol.js';
 import * as C from '../../shared/constants.js';
-import { Animator, applyPose } from './Animator.js';
+import { Animator, RigPoser } from './Animator.js';
 import { cloneSoldier, onAssetsReady, soldierModelsReady, type SoldierRigBones } from './Assets.js';
 import { buildKnife, disposeGroup } from './KnifeModel.js';
 
@@ -20,10 +20,6 @@ function teamMaterial(src: THREE.MeshStandardMaterial, team: 0 | 1) {
   return m;
 }
 
-// scratch objects: the pose solve runs for every bone of every player, every
-// frame, and allocating there was feeding the garbage collector
-const poseQ = new THREE.Quaternion();
-const poseE = new THREE.Euler();
 
 type Sample = { t: number; s: PlayerSnapshot };
 
@@ -61,7 +57,7 @@ class Avatar {
   name = '';
   /** real character model, once it has loaded; null while on placeholders */
   rig: SoldierRigBones | null = null;
-  private rest = new Map<THREE.Object3D, THREE.Quaternion>();
+  poser: RigPoser | null = null;
   private placeholder: THREE.Object3D[] = [];
   private unsubscribe: (() => void) | null = null;
   buffer: Sample[] = [];
@@ -163,12 +159,8 @@ class Avatar {
       m.receiveShadow = false;   // characters never catch their own shadow
     });
 
-    // remember the bind pose: every animated angle is applied relative to it
-    for (const b of [rig.pelvis, rig.head, rig.armL, rig.armR, rig.legL, rig.legR,
-                     rig.shinL, rig.shinR, rig.lowerArmL, rig.lowerArmR, rig.chest, rig.spine]) {
-      if (b) this.rest.set(b, b.quaternion.clone());
-    }
-    if (rig.pelvis) rig.pelvis.userData.restY = rig.pelvis.position.y;
+    // measure the bind pose and each bone's own swing axes
+    this.poser = new RigPoser(rig);
 
     // the model faces +Z; the game's forward is -Z
     rig.root.rotation.y = Math.PI;
@@ -181,14 +173,6 @@ class Avatar {
       this.knife.position.set(0, 0, 0);
       rig.handR.add(this.knife);
     }
-  }
-
-  /** Rotate a bone around an axis, relative to its bind pose. */
-  pose(bone: THREE.Object3D | null | undefined, x: number, z = 0) {
-    if (!bone) return;
-    const rest = this.rest.get(bone);
-    if (!rest) { bone.rotation.x = x; bone.rotation.z = z; return; }
-    bone.quaternion.copy(rest).multiply(poseQ.setFromEuler(poseE.set(x, 0, z)));
   }
 
   dispose() { this.unsubscribe?.(); }
@@ -297,8 +281,9 @@ export class RemotePlayers {
       a.group.position.set(x, y, z);
       a.group.rotation.y = yaw;
 
-      const scaleY = h / C.PLAYER_HEIGHT;
-      a.group.scale.y = scaleY;
+      // Placeholder capsules squash to the collision height; the rigged model
+      // bends its knees and drops its hips instead.
+      a.group.scale.y = a.rig ? 1 : h / C.PLAYER_HEIGHT;
 
       const sliding = (e.st & 2) !== 0;
       const ground = (e.st & 1) !== 0;
@@ -314,12 +299,12 @@ export class RemotePlayers {
         dt, speed, grounded: ground, sliding, crouched,
         action: (e.anim === 1 ? 1 : e.anim === 2 ? 2 : 0),
         pitch, strafe, vy: vyNow, dead,
+        heightFrac: h / C.PLAYER_HEIGHT,
       });
 
       if (a.rig) {
         a.group.rotation.x = 0;
-        a.rig.root.rotation.x = pose.lean;
-        applyPose(a.rig, pose, (b, x, z) => a.pose(b, x, z));
+        a.poser?.apply(pose);   // lean included, applied at the pelvis
       } else {
         // placeholder capsules: the same solve, fewer joints
         a.group.rotation.x = pose.lean;

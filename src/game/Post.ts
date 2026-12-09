@@ -163,7 +163,7 @@ export class Post {
       const ao = new GTAOPass(this.scene, this.camera as THREE.PerspectiveCamera, this.w / 2, this.h / 2);
       ao.output = GTAOPass.OUTPUT.Default;
       ao.updateGtaoMaterial({ radius: 0.85, distanceExponent: 1.4, thickness: 0.6, scale: 1.05, samples: 8 });
-      ao.blendIntensity = 0.9;
+      ao.blendIntensity = 0.65;   // contact shade, not a dirt layer
       this.ao = ao;
       composer.addPass(ao);
     }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { knifeModelReady, onAssetsReady } from './Assets.js';
 import { buildKnife, disposeGroup } from './KnifeModel.js';
 import type { KnifeId } from '../../shared/protocol.js';
+import type { GameMap } from '../../shared/maps.js';
 
 type Anim = 'idle' | 'attack' | 'throw' | 'inspect' | 'equip' | 'empty';
 
@@ -30,21 +31,39 @@ export class ViewModel {
   private jumpKick = 0;
   private recoil = 0;
   knifeId: KnifeId;
+  private key = new THREE.DirectionalLight(0xffffff, 1.9);
+  private rim = new THREE.DirectionalLight(0x88aaff, 1.25);
+  private amb = new THREE.AmbientLight(0xffffff, 0.4);
+  private envIntensity = 0.85;
 
   setEnvironment(tex: THREE.Texture | null) {
     this.scene.environment = tex;
-    this.scene.environmentIntensity = 0.85;
+    this.scene.environmentIntensity = this.envIntensity;
+  }
+
+  /**
+   * The view model gets its own little studio, which on a night map left a
+   * polished blade glowing white against a scene lit a third as brightly.
+   * Match the hands to the world they are holding the knife in.
+   */
+  setMapLight(map: GameMap) {
+    this.key.color.set(map.sun.color);
+    this.key.intensity = 0.55 + map.sun.intensity * 0.3;
+    this.rim.color.set(map.ambient.sky);
+    this.rim.intensity = 0.35 + map.ambient.intensity * 0.35;
+    this.amb.color.set(map.ambient.sky);
+    this.amb.intensity = 0.12 + map.ambient.intensity * 0.14;
+    this.envIntensity = map.id === 'dune' ? 0.8 : 0.42;
+    this.scene.environmentIntensity = this.envIntensity;
   }
 
   constructor(knifeId: KnifeId, fov: number) {
     this.knifeId = knifeId;
     this.camera = new THREE.PerspectiveCamera(Math.min(fov, 75), 1, 0.01, 10);
 
-    const key = new THREE.DirectionalLight(0xffffff, 1.9);
-    key.position.set(-1, 1.5, 1);
-    const rim = new THREE.DirectionalLight(0x88aaff, 1.25);
-    rim.position.set(1.4, -0.4, -1);
-    this.scene.add(key, rim, new THREE.AmbientLight(0xffffff, 0.4));
+    this.key.position.set(-1, 1.5, 1);
+    this.rim.position.set(1.4, -0.4, -1);
+    this.scene.add(this.key, this.rim, this.amb);
 
     this.arm = new THREE.Mesh(
       new THREE.CapsuleGeometry(0.05, 0.3, 5, 10),

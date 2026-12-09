@@ -39,6 +39,7 @@ function skyDome(map: GameMap) {
       bottom: { value: new THREE.Color(map.sky.bottom) },
       sunDir: { value: new THREE.Vector3(...map.sun.dir).normalize() },
       sunColor: { value: new THREE.Color(map.sun.color) },
+      fogColor: { value: new THREE.Color(map.sky.fog) },
     },
     vertexShader: `
       varying vec3 vWorld;
@@ -48,13 +49,21 @@ function skyDome(map: GameMap) {
       }`,
     fragmentShader: `
       uniform vec3 top; uniform vec3 bottom; uniform vec3 sunDir; uniform vec3 sunColor;
+      uniform vec3 fogColor;
       varying vec3 vWorld;
       void main(){
-        float h = clamp(vWorld.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 w = normalize(vWorld);
+        float h = clamp(w.y * 0.5 + 0.5, 0.0, 1.0);
         vec3 col = mix(bottom, top, pow(h, 0.65));
-        float d = max(dot(normalize(vWorld), normalize(sunDir)), 0.0);
+        float d = max(dot(w, normalize(sunDir)), 0.0);
         col += sunColor * pow(d, 240.0) * 2.5;      // sun disc
         col += sunColor * pow(d, 6.0) * 0.14;       // bloom around it
+        // Warm haze gathering along the horizon on the sun's side, strongest
+        // where the light grazes: this is what sells a low sun.
+        float horizon = 1.0 - smoothstep(0.0, 0.32, abs(w.y));
+        col += sunColor * pow(d, 2.0) * horizon * 0.55;
+        // The dome has to meet the scene's fog, or the skyline reads as a seam.
+        col = mix(col, fogColor, smoothstep(0.14, -0.04, w.y));
         gl_FragColor = vec4(col, 1.0);
       }`,
   });
@@ -71,7 +80,7 @@ export function buildWorld(scene: THREE.Scene, map: GameMap, renderer?: THREE.We
     const pmrem = new THREE.PMREMGenerator(renderer);
     envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = map.id === 'dune' ? 0.9 : 0.62;
+    scene.environmentIntensity = map.id === 'dune' ? 1.0 : 0.7;
     pmrem.dispose();
   }
 
@@ -103,7 +112,7 @@ export function buildWorld(scene: THREE.Scene, map: GameMap, renderer?: THREE.We
 
   // Cool fill from the opposite side. No shadows, no cost to speak of: it just
   // keeps unlit faces from going flat black and gives edges some shape.
-  const fill = new THREE.DirectionalLight(map.ambient.sky, map.sun.intensity * 0.22);
+  const fill = new THREE.DirectionalLight(map.ambient.sky, map.sun.intensity * 0.18);
   fill.position.set(-d.x, Math.abs(d.y) * 0.5, -d.z);
   root.add(fill);
 
@@ -147,7 +156,9 @@ export function buildWorld(scene: THREE.Scene, map: GameMap, renderer?: THREE.We
   /* ---------- props: point lights, instanced detail ---------- */
   for (const p of map.props ?? []) {
     if (p.kind === 'light') {
-      const l = new THREE.PointLight(p.color ?? 0xffffff, 42, 48, 2);
+      // Lamps are the character of the indoor maps, and at the old intensity
+      // they barely reached the floor. Inverse-square falloff needs real power.
+      const l = new THREE.PointLight(p.color ?? 0xffffff, 150, 42, 2);
       l.position.set(...p.p);
       root.add(l);
       const bulb = new THREE.Mesh(
