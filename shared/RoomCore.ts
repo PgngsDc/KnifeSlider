@@ -8,7 +8,7 @@ import {
   type ProjectileSnapshot, type RoomState, type Snapshot,
 } from './protocol.js';
 import type { PeerHandle, RoomHub, StatsSink } from './transport.js';
-import { BOT_NAMES, BotBrain, type BotTarget } from './Bot.js';
+import { BOT_NAMES, BOT_SKILLS, BotBrain, type BotTarget } from './Bot.js';
 
 type Vec = { x: number; y: number; z: number };
 
@@ -148,7 +148,9 @@ export class RoomCore {
   }
 
   /** Adds an AI player. Difficulty 0..1 scales aim, reaction and movement. */
-  addBot(skill = 0.6): RoomPlayer {
+  private botSkill: number = BOT_SKILLS.normal;
+
+  addBot(skill = this.botSkill): RoomPlayer {
     const map = getMap(this.mapId);
     const used = new Set([...this.players.values()].map((p) => p.name));
     const name = BOT_NAMES.find((n) => !used.has(n)) ?? `Bot${this.players.size}`;
@@ -178,7 +180,9 @@ export class RoomCore {
     this.broadcastState();
   }
 
-  setBotCount(n: number, skill = 0.6) {
+  setBotCount(n: number, skill?: number) {
+    if (skill !== undefined) this.botSkill = Math.max(0, Math.min(1, skill));
+    skill = this.botSkill;
     n = Math.max(0, Math.min(MODE_INFO[this.mode].players - 1, Math.floor(n)));
     while (this.botCount < n) this.addBot(skill);
     while (this.botCount > n) {
@@ -193,8 +197,14 @@ export class RoomCore {
     this.projectiles = this.projectiles.filter((pr) => !pr.owner.startsWith('bot:'));
   }
 
+  /** which player each bot hunted last tick, so bots can spread out */
+  private botClaims = new Map<string, string>();
+
   private stepBots(dt: number) {
     if (this.phase === 'ended') return;
+    const claimCount = new Map<string, number>();
+    for (const id of this.botClaims.values()) claimCount.set(id, (claimCount.get(id) ?? 0) + 1);
+    const nextClaims = new Map<string, string>();
     for (const p of this.players.values()) {
       if (!p.isBot || !p.brain || !p.alive) continue;
       const targets: BotTarget[] = [];
@@ -202,13 +212,20 @@ export class RoomCore {
         if (t === p || !t.alive) continue;
         if (!t.connected && !t.isBot) continue;
         if (this.teams && t.team === p.team) continue;
-        targets.push({ id: t.peer.key, x: t.move.pos.x, y: t.move.pos.y, z: t.move.pos.z, height: t.move.height, alive: t.alive });
+        targets.push({
+          id: t.peer.key, x: t.move.pos.x, y: t.move.pos.y, z: t.move.pos.z,
+          vx: t.move.vel.x, vz: t.move.vel.z, yaw: t.move.yaw, hp: t.hp,
+          height: t.move.height, alive: t.alive,
+          // do not count this bot's own claim against its current target
+          claims: (claimCount.get(t.peer.key) ?? 0) - (this.botClaims.get(p.peer.key) === t.peer.key ? 1 : 0),
+        });
       }
       const act = p.brain.update(dt, {
         x: p.move.pos.x, y: p.move.pos.y, z: p.move.pos.z,
         height: p.move.height, onGround: p.move.onGround,
-        speed: Math.hypot(p.move.vel.x, p.move.vel.z), knives: p.knives,
+        speed: Math.hypot(p.move.vel.x, p.move.vel.z), knives: p.knives, hp: p.hp,
       }, targets, this.world);
+      if (act.targetId) nextClaims.set(p.peer.key, act.targetId);
 
       // identical path a human input takes, validation included
       this.handleInput(p.peer.key, {
@@ -218,7 +235,9 @@ export class RoomCore {
       });
       if (act.melee) this.handleMelee(p.peer.key, { seq: p.lastSeq, yaw: act.input.yaw, pitch: act.input.pitch });
       if (act.throw) this.handleThrow(p.peer.key, { seq: p.lastSeq, yaw: act.input.yaw, pitch: act.input.pitch });
+      if (act.recall) this.handleRecall(p.peer.key);
     }
+    this.botClaims = nextClaims;
   }
 
   remove(peerKey: string, hard = false) {
@@ -506,6 +525,8 @@ export class RoomCore {
     const dx = victim.move.pos.x - attacker.move.pos.x, dz = victim.move.pos.z - attacker.move.pos.z;
     const d = Math.hypot(dx, dz) || 1;
     victim.peer.send('damaged', { amount, hp: Math.max(0, victim.hp), from: attacker.name, dirX: dx / d, dirZ: dz / d });
+    // a bot that gets hit from off-screen turns and fights back, like a player
+    victim.brain?.onDamaged(attacker.move.pos.x, attacker.move.pos.z, attacker.peer.key, victim.move.pos.x, victim.move.pos.z);
     if (victim.hp > 0) return;
 
     victim.alive = false;

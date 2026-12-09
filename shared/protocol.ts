@@ -109,8 +109,8 @@ export type LobbyInfo = { code: string; mode: GameMode; mapId: string; players: 
 export interface ClientToServer {
   auth: (p: { token: string | null; name: string }, cb: (p: { profile: Profile; token: string }) => void) => void;
   quickplay: (p: { mode: GameMode }, cb: (r: { ok: boolean; code?: string; error?: string }) => void) => void;
-  createRoom: (p: { mode: GameMode; mapId?: string; isPrivate: boolean; bots?: number }, cb: (r: { ok: boolean; code?: string; error?: string }) => void) => void;
-  setBots: (p: { count: number }) => void;
+  createRoom: (p: { mode: GameMode; mapId?: string; isPrivate: boolean; bots?: number; botSkill?: number }, cb: (r: { ok: boolean; code?: string; error?: string }) => void) => void;
+  setBots: (p: { count: number; skill?: number }) => void;
   joinRoom: (p: { code: string }, cb: (r: { ok: boolean; error?: string }) => void) => void;
   leaveRoom: () => void;
   listLobbies: (cb: (r: LobbyInfo[]) => void) => void;

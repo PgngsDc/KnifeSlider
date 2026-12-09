@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { knifeModelReady, onAssetsReady } from './Assets.js';
 import { buildKnife, disposeGroup } from './KnifeModel.js';
 import type { KnifeId } from '../../shared/protocol.js';
 
@@ -17,6 +18,7 @@ export class ViewModel {
   private rig = new THREE.Group();     // sway/bob container
   private hand = new THREE.Group();    // animation container
   private knife: THREE.Group;
+  private stopWatching: (() => void) | null = null;
   private arm: THREE.Mesh;
   private anim: Anim = 'equip';
   private t = 0;
@@ -38,11 +40,11 @@ export class ViewModel {
     this.knifeId = knifeId;
     this.camera = new THREE.PerspectiveCamera(Math.min(fov, 75), 1, 0.01, 10);
 
-    const key = new THREE.DirectionalLight(0xffffff, 2.6);
+    const key = new THREE.DirectionalLight(0xffffff, 1.9);
     key.position.set(-1, 1.5, 1);
-    const rim = new THREE.DirectionalLight(0x88aaff, 1.6);
+    const rim = new THREE.DirectionalLight(0x88aaff, 1.25);
     rim.position.set(1.4, -0.4, -1);
-    this.scene.add(key, rim, new THREE.AmbientLight(0xffffff, 0.55));
+    this.scene.add(key, rim, new THREE.AmbientLight(0xffffff, 0.4));
 
     this.arm = new THREE.Mesh(
       new THREE.CapsuleGeometry(0.05, 0.3, 5, 10),
@@ -52,8 +54,14 @@ export class ViewModel {
     this.arm.rotation.set(0.9, 0, 0.25);
 
     this.knife = buildKnife(knifeId);
-    this.knife.scale.setScalar(0.62);
+    this.knife.scale.setScalar(knifeModelReady() ? 0.95 : 0.62);
     this.hand.add(this.knife, this.arm);
+    // rebuild once the real model arrives
+    this.stopWatching = onAssetsReady(() => {
+      const id = this.knifeId;
+      this.knifeId = '' as KnifeId;
+      this.setKnife(id);
+    });
     this.rig.add(this.hand);
     this.scene.add(this.rig);
 
@@ -67,7 +75,7 @@ export class ViewModel {
     this.hand.remove(this.knife);
     disposeGroup(this.knife);
     this.knife = buildKnife(id);
-    this.knife.scale.setScalar(0.62);
+    this.knife.scale.setScalar(knifeModelReady() ? 0.95 : 0.62);
     this.hand.add(this.knife);
     this.play('equip', 0.45);
   }
@@ -192,5 +200,5 @@ export class ViewModel {
     );
   }
 
-  dispose() { disposeGroup(this.rig); }
+  dispose() { this.stopWatching?.(); disposeGroup(this.rig); }
 }

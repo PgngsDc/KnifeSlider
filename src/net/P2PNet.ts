@@ -106,7 +106,7 @@ export class P2PNet implements GameLink {
     return this.createRoom(mode, false);
   }
 
-  async createRoom(mode: GameMode, isPrivate: boolean, mapId?: string, bots = 0) {
+  async createRoom(mode: GameMode, isPrivate: boolean, mapId?: string, bots = 0, botSkill?: number) {
     this.teardown();
     if (!this.profile) return { ok: false, error: 'not ready' };
 
@@ -135,7 +135,7 @@ export class P2PNet implements GameLink {
     );
 
     const me = this.room.add(this.localPeer(), this.profile.id, this.profile.id, this.profile.name, this.profile.knife);
-    if (bots > 0) this.room.setBotCount(bots);
+    if (bots > 0) this.room.setBotCount(bots, botSkill);
     this.emitJoined(me.move.pos, me.move.yaw);
 
     try {
@@ -352,9 +352,9 @@ export class P2PNet implements GameLink {
     else this.hostConn?.send('recall');
   }
 
-  setBots(count: number) {
+  setBots(count: number, skill?: number) {
     // only the host simulates, so only the host can change the bot roster
-    if (this.mode === 'hosting') this.room?.setBotCount(count);
+    if (this.mode === 'hosting') this.room?.setBotCount(count, skill);
   }
 
   reconnect() { this.bus.emit('status', { connected: true, ping: this.ping }); }

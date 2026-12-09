@@ -6,8 +6,28 @@ import { material } from './Textures.js';
 
 export type BuiltWorld = {
   root: THREE.Group;
+  /** per-frame upkeep: shadow frustum follows the camera, dust drifts */
+  tick(dt: number, camPos: THREE.Vector3): void;
   dispose(): void;
 };
+
+let glowTex: THREE.CanvasTexture | null = null;
+/** Radial falloff sprite, generated once and shared by every lamp. */
+function glowTexture() {
+  if (glowTex) return glowTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.25, 'rgba(255,255,255,0.45)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  glowTex = new THREE.CanvasTexture(c);
+  glowTex.colorSpace = THREE.SRGBColorSpace;
+  return glowTex;
+}
 
 function skyDome(map: GameMap) {
   const geo = new THREE.SphereGeometry(380, 24, 16);
@@ -70,14 +90,22 @@ export function buildWorld(scene: THREE.Scene, map: GameMap, renderer?: THREE.We
   sun.position.copy(d);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  const span = Math.max(map.bounds.max[0] - map.bounds.min[0], 40) * 0.62;
+  // A tight frustum that travels with the player: the same 2048 map covers a
+  // 36m box instead of the whole level, so shadows gain roughly 4x detail.
+  const span = 36;
   sun.shadow.camera.left = -span; sun.shadow.camera.right = span;
   sun.shadow.camera.top = span; sun.shadow.camera.bottom = -span;
-  sun.shadow.camera.near = 1; sun.shadow.camera.far = 220;
-  sun.shadow.bias = -0.0008;
-  sun.shadow.normalBias = 0.035;
+  sun.shadow.camera.near = 1; sun.shadow.camera.far = 260;
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.03;
   root.add(sun);
   root.add(sun.target);
+
+  // Cool fill from the opposite side. No shadows, no cost to speak of: it just
+  // keeps unlit faces from going flat black and gives edges some shape.
+  const fill = new THREE.DirectionalLight(map.ambient.sky, map.sun.intensity * 0.22);
+  fill.position.set(-d.x, Math.abs(d.y) * 0.5, -d.z);
+  root.add(fill);
 
   /* ---------- geometry, merged per material ---------- */
   const byMat = new Map<string, THREE.BufferGeometry[]>();
@@ -128,6 +156,18 @@ export function buildWorld(scene: THREE.Scene, map: GameMap, renderer?: THREE.We
       );
       bulb.position.set(...p.p);
       root.add(bulb);
+      // soft glow card so the lamp reads as a light source, and blooms
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: glowTexture(),
+        color: p.color ?? 0xffffff,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }));
+      glow.scale.setScalar(2.6);
+      glow.position.set(...p.p);
+      root.add(glow);
       const housing = new THREE.Mesh(
         new THREE.ConeGeometry(0.7, 0.6, 10, 1, true),
         new THREE.MeshStandardMaterial({ color: 0x20242c, metalness: 0.8, roughness: 0.4, side: THREE.DoubleSide }),
@@ -181,8 +221,28 @@ export function buildWorld(scene: THREE.Scene, map: GameMap, renderer?: THREE.We
 
   scene.add(root);
 
+  const sunOffset = new THREE.Vector3(...map.sun.dir).normalize().multiplyScalar(90);
+  let dustT = 0;
+
   return {
     root,
+    tick(dt, camPos) {
+      // shadow frustum rides along with the view
+      sun.position.copy(camPos).add(sunOffset);
+      sun.target.position.copy(camPos);
+      sun.target.updateMatrixWorld();
+
+      // dust drifts and slowly recycles around the camera so it is always
+      // visible without needing a particle for every cubic metre of the map
+      dustT += dt;
+      const a = dustGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < dustCount; i++) {
+        const y = a.getY(i) + Math.sin(dustT * 0.6 + i) * dt * 0.12 + dt * 0.05;
+        a.setY(i, y > 7 ? 0.2 : y);
+        a.setX(i, a.getX(i) + Math.sin(dustT * 0.3 + i * 0.7) * dt * 0.08);
+      }
+      a.needsUpdate = true;
+    },
     dispose() {
       scene.remove(root);
       root.traverse((o) => {

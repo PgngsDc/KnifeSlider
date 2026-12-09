@@ -76,7 +76,7 @@ export const FOUNDRY: GameMap = {
   blurb: 'Open-roof industrial arena. Catwalk rotations and low slide lanes.',
   sky: { top: 0x263048, bottom: 0x11151f, fog: 0x151a25, fogNear: 40, fogFar: 180 },
   sun: { dir: [0.4, 1, 0.25], color: 0xffd9b0, intensity: 2.6 },
-  ambient: { sky: 0x8aa3c8, ground: 0x4a4038, intensity: 3.4 },
+  ambient: { sky: 0x8aa3c8, ground: 0x4a4038, intensity: 2.3 },
   bounds: { min: [-36, -8, -36], max: [36, 30, 36] },
   boxes: foundryBoxes,
   spawns: [
@@ -144,7 +144,7 @@ export const DUNE: GameMap = {
   name: 'Dune Court',
   blurb: 'Open sunlit rooftops. Long jumps, rooftop rotations, big air.',
   sky: { top: 0x3f6ea8, bottom: 0xe0b584, fog: 0xd9b48a, fogNear: 60, fogFar: 260 },
-  sun: { dir: [-0.55, 0.78, 0.3], color: 0xfff0d2, intensity: 3.1 },
+  sun: { dir: [-0.55, 0.78, 0.3], color: 0xfff0d2, intensity: 2.2 },
   ambient: { sky: 0x9ec4f0, ground: 0xb08a5e, intensity: 1.35 },
   bounds: { min: [-40, -8, -40], max: [40, 40, 40] },
   boxes: duneBoxes,
@@ -185,7 +185,7 @@ export const VAULT: GameMap = {
   blurb: 'Compact duel arena. No corners to hide in.',
   sky: { top: 0x1f2534, bottom: 0x101319, fog: 0x12151d, fogNear: 28, fogFar: 110 },
   sun: { dir: [0.2, 1, -0.4], color: 0xcfe0ff, intensity: 2.3 },
-  ambient: { sky: 0x7e93b8, ground: 0x3c4048, intensity: 3.1 },
+  ambient: { sky: 0x7e93b8, ground: 0x3c4048, intensity: 2.2 },
   bounds: { min: [-20, -8, -20], max: [20, 24, 20] },
   boxes: vaultBoxes,
   spawns: [

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { PlayerSnapshot, ProjectileSnapshot, KnifeId } from '../../shared/protocol.js';
 import * as C from '../../shared/constants.js';
+import { cloneSoldier, onAssetsReady, soldierModelsReady, type SoldierRigBones } from './Assets.js';
 import { buildKnife, disposeGroup } from './KnifeModel.js';
 
 const INTERP_DELAY = 110; // ms behind the server, hides jitter
@@ -39,6 +40,11 @@ class Avatar {
   hpHolder = new THREE.Group();
   team: 0 | 1 = 0;
   name = '';
+  /** real character model, once it has loaded; null while on placeholders */
+  rig: SoldierRigBones | null = null;
+  private rest = new Map<THREE.Object3D, THREE.Quaternion>();
+  private placeholder: THREE.Object3D[] = [];
+  private unsubscribe: (() => void) | null = null;
   buffer: Sample[] = [];
   phase = 0;
   swing = 0;
@@ -105,16 +111,83 @@ class Avatar {
 
     this.group.add(this.body, this.head, vis, this.armL, this.armR, this.legL, this.legR);
     this.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    this.placeholder = [this.body, this.head, vis, this.armL, this.armR, this.legL, this.legR];
+
+    if (soldierModelsReady()) this.attachSoldier();
+    else this.unsubscribe = onAssetsReady(() => this.attachSoldier());
   }
 
+  /** Swap the placeholder capsules for the rigged soldier, keeping the knife. */
+  private attachSoldier() {
+    if (this.rig) return;
+    // one of the two characters, picked from the id so a player looks the same
+    // to everyone and to themselves between rounds
+    let h = 0;
+    for (let i = 0; i < this.id.length; i++) h = (h * 31 + this.id.charCodeAt(i)) | 0;
+    const rig = cloneSoldier(Math.abs(h));
+    if (!rig) return;
+    this.rig = rig;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+
+    for (const o of this.placeholder) o.visible = false;
+
+    // team colour without losing the model's own texturing
+    const tint = new THREE.Color(this.team === 1 ? 0xd98373 : 0x7fb3e8);
+    rig.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const src = m.material as THREE.MeshStandardMaterial;
+      const c = src.clone();
+      c.color.multiply(tint);
+      m.material = c;
+      m.castShadow = true;
+      m.receiveShadow = true;
+    });
+
+    // remember the bind pose: every animated angle is applied relative to it
+    for (const b of [rig.pelvis, rig.head, rig.armL, rig.armR, rig.legL, rig.legR]) {
+      if (b) this.rest.set(b, b.quaternion.clone());
+    }
+
+    // the model faces +Z; the game's forward is -Z
+    rig.root.rotation.y = Math.PI;
+    this.group.add(rig.root);
+
+    if (rig.handR) {
+      this.armR.remove(this.knife);
+      this.knife.scale.setScalar(1);
+      this.knife.rotation.set(0, 0, 0);
+      this.knife.position.set(0, 0, 0);
+      rig.handR.add(this.knife);
+    }
+  }
+
+  /** Rotate a bone around an axis, relative to its bind pose. */
+  pose(bone: THREE.Object3D | null | undefined, x: number, z = 0) {
+    if (!bone) return;
+    const rest = this.rest.get(bone);
+    if (!rest) { bone.rotation.x = x; bone.rotation.z = z; return; }
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, 0, z));
+    bone.quaternion.copy(rest).multiply(q);
+  }
+
+  dispose() { this.unsubscribe?.(); }
+
   setKnife(id: KnifeId) {
-    this.armR.remove(this.knife);
+    this.knife.parent?.remove(this.knife);
     disposeGroup(this.knife);
     this.knife = buildKnife(id);
-    this.knife.scale.setScalar(0.9);
-    this.knife.rotation.set(Math.PI * 0.5, 0, 0);
-    this.knife.position.set(0, -0.5, -0.12);
-    this.armR.add(this.knife);
+    const hand = this.rig?.handR;
+    if (hand) {
+      this.knife.scale.setScalar(1);
+      hand.add(this.knife);
+    } else {
+      this.knife.scale.setScalar(0.9);
+      this.knife.rotation.set(Math.PI * 0.5, 0, 0);
+      this.knife.position.set(0, -0.5, -0.12);
+      this.armR.add(this.knife);
+    }
   }
 }
 
@@ -154,6 +227,7 @@ export class RemotePlayers {
     for (const [id, a] of this.avatars) {
       if (!seen.has(id)) {
         this.scene.remove(a.group); this.scene.remove(a.tag);
+        a.dispose();
         disposeGroup(a.group); disposeGroup(a.tag);
         this.avatars.delete(id);
       }
@@ -202,29 +276,44 @@ export class RemotePlayers {
       a.phase += dt * Math.min(speed, 14) * (sliding ? 0 : 1.15);
       const swingAmt = Math.min(1, speed / C.WALK_SPEED);
       const sw = Math.sin(a.phase) * 0.8 * swingAmt;
-      if (sliding) {
-        a.group.rotation.x = -0.9;
-        a.legL.rotation.x = 0.9; a.legR.rotation.x = 0.3;
-        a.armL.rotation.x = -1.4; a.armR.rotation.x = -0.5;
-      } else {
-        a.group.rotation.x = 0;
-        if (!ground) {
-          a.legL.rotation.x = -0.5; a.legR.rotation.x = 0.35;
-          a.armL.rotation.x = -0.9; a.armR.rotation.x = -0.5;
-        } else {
-          a.legL.rotation.x = sw; a.legR.rotation.x = -sw;
-          a.armL.rotation.x = -sw * 0.9; a.armR.rotation.x = sw * 0.6;
-        }
-      }
-      // attack / throw pose
-      if (e.anim === 1) a.swing = Math.min(1, a.swing + dt * 9);
-      else if (e.anim === 2) a.swing = Math.min(1, a.swing + dt * 9);
-      else a.swing = Math.max(0, a.swing - dt * 6);
-      a.armR.rotation.x += -a.swing * 2.0;
-      a.armR.rotation.z = a.swing * 0.8;
 
-      // head pitch
-      a.head.rotation.x = -(s.pitch + (e.pitch - s.pitch) * alpha) * 0.6;
+      // One pose solve, applied either to the placeholder limbs or to the
+      // character rig's bones — same numbers, so they animate identically.
+      let legL: number, legR: number, armL: number, armR: number, lean: number;
+      if (sliding) {
+        lean = -0.9;
+        legL = 0.9; legR = 0.3; armL = -1.4; armR = -0.5;
+      } else if (!ground) {
+        lean = 0;
+        legL = -0.5; legR = 0.35; armL = -0.9; armR = -0.5;
+      } else {
+        lean = 0;
+        legL = sw; legR = -sw; armL = -sw * 0.9; armR = sw * 0.6;
+      }
+
+      // attack / throw pose
+      if (e.anim === 1 || e.anim === 2) a.swing = Math.min(1, a.swing + dt * 9);
+      else a.swing = Math.max(0, a.swing - dt * 6);
+      armR += -a.swing * 2.0;
+
+      const pitch = s.pitch + (e.pitch - s.pitch) * alpha;
+
+      if (a.rig) {
+        a.group.rotation.x = 0;
+        a.rig.root.rotation.x = lean;
+        // the rig's limbs bend on the opposite axis sign to the capsules
+        a.pose(a.rig.legL, -legL);
+        a.pose(a.rig.legR, -legR);
+        a.pose(a.rig.armL, -armL);
+        a.pose(a.rig.armR, -armR, -a.swing * 0.8);
+        a.pose(a.rig.head, pitch * 0.5);
+      } else {
+        a.group.rotation.x = lean;
+        a.legL.rotation.x = legL; a.legR.rotation.x = legR;
+        a.armL.rotation.x = armL; a.armR.rotation.x = armR;
+        a.armR.rotation.z = a.swing * 0.8;
+        a.head.rotation.x = -pitch * 0.6;
+      }
 
       // nameplate + health bar, billboarded in world space above the head
       const frac = Math.max(0, e.hp / C.MAX_HEALTH);
@@ -244,6 +333,7 @@ export class RemotePlayers {
   dispose() {
     for (const a of this.avatars.values()) {
       this.scene.remove(a.group); this.scene.remove(a.tag);
+      a.dispose();
       disposeGroup(a.group); disposeGroup(a.tag);
     }
     this.avatars.clear();

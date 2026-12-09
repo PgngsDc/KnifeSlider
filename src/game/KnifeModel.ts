@@ -1,9 +1,41 @@
 import * as THREE from 'three';
 import { knifeById, type KnifeId } from '../../shared/protocol.js';
+import { cloneKnifeModel } from './Assets.js';
+
+/** Per-skin material variants of the real knife, built once and shared. */
+const skinMats = new Map<string, THREE.Material>();
+
+function skinned(mat: THREE.Material, id: KnifeId, glowIntensity: number) {
+  const key = `${id}:${mat.uuid}`;
+  let m = skinMats.get(key);
+  if (!m) {
+    const def = knifeById(id);
+    const c = (mat as THREE.MeshStandardMaterial).clone();
+    const blade = c.metalness >= 0.9 || /blade|sharp/i.test(mat.name);
+    c.color.setHex(blade ? def.blade : def.handle);
+    if (def.glow) { c.emissive.setHex(def.glow); c.emissiveIntensity = glowIntensity; }
+    skinMats.set(key, (m = c));
+  }
+  return m;
+}
 
 /** Builds a knife mesh procedurally from its definition — no external assets. */
 export function buildKnife(id: KnifeId, opts: { glowIntensity?: number } = {}) {
   const def = knifeById(id);
+
+  // The real model when it has loaded; the procedural one until then.
+  const real = cloneKnifeModel();
+  if (real) {
+    real.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.material = Array.isArray(m.material)
+        ? m.material.map((x) => skinned(x, id, opts.glowIntensity ?? 0.5))
+        : skinned(m.material, id, opts.glowIntensity ?? 0.5);
+    });
+    return real;
+  }
+
   const g = new THREE.Group();
 
   const bladeMat = new THREE.MeshStandardMaterial({

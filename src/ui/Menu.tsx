@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { BOT_SKILLS, type BotSkillName } from '../../shared/Bot.js';
 import { KNIVES, MODE_INFO, type GameMode, type KnifeId, type LobbyInfo, type Profile } from '../../shared/protocol.js';
 import { MAP_LIST } from '../../shared/maps.js';
 import { KnifePreview } from './KnifePreview.js';
@@ -16,7 +17,7 @@ type Props = {
   onName: (n: string) => void;
   onKnife: (k: KnifeId) => void;
   onPlay: (mode: GameMode) => void;
-  onCreate: (mode: GameMode, mapId: string | undefined, isPrivate: boolean, bots: number) => void;
+  onCreate: (mode: GameMode, mapId: string | undefined, isPrivate: boolean, bots: number, botSkill: number) => void;
   onJoin: (code: string) => void;
   listLobbies: () => Promise<LobbyInfo[]>;
   error: string | null;
@@ -64,6 +65,7 @@ function PlayTab(p: Props) {
   const [lobbies, setLobbies] = useState<LobbyInfo[]>([]);
   const [mapId, setMapId] = useState<string>('');
   const [bots, setBots] = useState(3);
+  const [botSkill, setBotSkill] = useState<BotSkillName>('normal');
 
   useEffect(() => {
     let alive = true;
@@ -94,7 +96,7 @@ function PlayTab(p: Props) {
       <div className="row" style={{ gap: 14, marginBottom: 10, flexWrap: 'wrap' }}>
         {mode === 'practice' ? (
           <button className="btn primary big" disabled={!p.connected || p.busy}
-                  onClick={() => { audio.start(); p.onCreate('practice', mapId || undefined, true, bots); }}>
+                  onClick={() => { audio.start(); p.onCreate('practice', mapId || undefined, true, bots, BOT_SKILLS[botSkill]); }}>
             {p.busy ? 'Starting…' : bots > 0 ? `Play offline · ${bots} bot${bots > 1 ? 's' : ''}` : 'Play offline · solo'}
           </button>
         ) : (
@@ -103,9 +105,16 @@ function PlayTab(p: Props) {
           </button>
         )}
         <button className="btn ghost" disabled={!p.connected || p.busy}
-                onClick={() => { audio.start(); p.onCreate(mode, mapId || undefined, true, bots); }}>
+                onClick={() => { audio.start(); p.onCreate(mode, mapId || undefined, true, bots, BOT_SKILLS[botSkill]); }}>
           Create private lobby
         </button>
+        <select value={botSkill} onChange={(e) => setBotSkill(e.target.value as BotSkillName)}
+                disabled={bots === 0} title="Bot difficulty"
+                style={{ background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 7, padding: '12px 14px', opacity: bots === 0 ? 0.45 : 1 }}>
+          {(Object.keys(BOT_SKILLS) as BotSkillName[]).map((k) => (
+            <option key={k} value={k}>{k[0].toUpperCase() + k.slice(1)}</option>
+          ))}
+        </select>
         <select value={bots} onChange={(e) => setBots(Number(e.target.value))}
                 title="AI opponents — offline practice and private lobbies only"
                 style={{ background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 7, padding: '12px 14px' }}>

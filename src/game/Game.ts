@@ -4,6 +4,8 @@ import { getMap } from '../../shared/maps.js';
 import { collisionFor, type CollisionWorld } from '../../shared/collision.js';
 import { createMoveState, stepMovement, type MoveInput, type MoveState } from '../../shared/movement.js';
 import type { KillEvent, KnifeId, RoomState, Snapshot } from '../../shared/protocol.js';
+import { preloadAssets } from './Assets.js';
+import { Post } from './Post.js';
 import { buildWorld, type BuiltWorld } from './WorldBuilder.js';
 import { Effects } from './Effects.js';
 import { ProjectileView, RemotePlayers } from './RemotePlayers.js';
@@ -39,6 +41,7 @@ type Pending = { input: MoveInput; };
 
 export class Game {
   renderer: THREE.WebGLRenderer;
+  private post!: Post;
   scene = new THREE.Scene();
   camera: THREE.PerspectiveCamera;
   world!: BuiltWorld;
@@ -94,7 +97,7 @@ export class Game {
     this.renderer.shadowMap.enabled = opts.quality !== 'low';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.22;
+    this.renderer.toneMappingExposure = 0.95;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.autoClear = false;
 
@@ -102,7 +105,9 @@ export class Game {
     this.effects = new Effects(this.scene);
     this.remotes = new RemotePlayers(this.scene);
     this.projectiles = new ProjectileView(this.scene);
+    preloadAssets();
     this.vm = new ViewModel(opts.knife, opts.fov);
+    this.post = new Post(this.renderer, this.scene, this.camera, this.vm.scene, this.vm.camera, opts.quality);
 
     this.input = new Input(opts.canvas);
     this.input.sensitivity = opts.sens;
@@ -203,6 +208,8 @@ export class Game {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.25 : 1));
     this.renderer.shadowMap.enabled = q !== 'low';
     this.renderer.shadowMap.needsUpdate = true;
+    this.post.setQuality(q);
+    this.post.setSize(window.innerWidth, window.innerHeight);
   }
 
   private onResize = () => {
@@ -211,6 +218,7 @@ export class Game {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.vm.resize(w / h);
+    this.post?.setSize(w, h);
     this.effects.resize(h);
   };
 
@@ -298,13 +306,12 @@ export class Game {
       sprinting: this.input.held('sprint'),
     });
 
-    const dust = this.world.root.getObjectByName('dust');
-    if (dust) dust.rotation.y += dt * 0.006;
     // keep the sky dome centred on the camera so it never clips
     const sky = this.world.root.getObjectByName('sky');
     if (sky) sky.position.copy(this.camera.position);
+    this.world.tick(dt, this.camera.position);
 
-    this.render();
+    this.render(dt);
     this.pushHud(dt);
     this.input.endFrame();
   };
@@ -468,11 +475,10 @@ export class Game {
     }
   }
 
-  private render() {
-    this.renderer.clear();
-    this.renderer.render(this.scene, this.camera);
-    this.renderer.clearDepth();
-    this.renderer.render(this.vm.scene, this.vm.camera);
+  private render(dt: number) {
+    // the grade pass washes the screen red as health drops
+    const hurt = this.alive ? Math.max(0, 1 - this.hp / 45) : 0;
+    this.post.render(dt, hurt);
   }
 
   private pushHud(dt: number) {
@@ -509,6 +515,7 @@ export class Game {
     this.projectiles.dispose();
     this.vm.dispose();
     this.world?.dispose();
+    this.post.dispose();
     this.renderer.dispose();
   }
 }

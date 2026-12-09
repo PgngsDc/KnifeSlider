@@ -97,20 +97,20 @@ io.on('connection', (socket) => {
     cb?.({ ok: true, code: room.code });
   });
 
-  socket.on('createRoom', ({ mode, mapId, isPrivate, bots }, cb) => {
+  socket.on('createRoom', ({ mode, mapId, isPrivate, bots, botSkill }, cb) => {
     if (!s.token) return cb?.({ ok: false, error: 'not authenticated' });
     const m: GameMode = (MODE_INFO as Record<string, unknown>)[mode] ? (mode as GameMode) : 'ffa';
     const room = mm.create(m, mapId, !!isPrivate);
     enter(room);
-    if (bots) room.setBotCount(bots);
+    if (bots) room.setBotCount(bots, botSkill);
     cb?.({ ok: true, code: room.code });
   });
 
   // Bots are for solo practice and private lobbies; a public match stays human.
-  socket.on('setBots', ({ count }) => {
+  socket.on('setBots', ({ count, skill }) => {
     const room = s.room;
     if (!room || (!room.isPrivate && room.mode !== 'practice')) return;
-    room.setBotCount(Number(count) || 0);
+    room.setBotCount(Number(count) || 0, skill);
   });
 
   socket.on('joinRoom', ({ code }, cb) => {

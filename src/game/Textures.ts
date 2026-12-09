@@ -53,10 +53,28 @@ function normalFrom(canvas: HTMLCanvasElement, strength = 2.2) {
   return out;
 }
 
+/** Albedo -> gentle roughness variation, centred near white. */
+function roughFrom(canvas: HTMLCanvasElement, strength: number) {
+  const s = canvas.width;
+  const src = canvas.getContext('2d')!.getImageData(0, 0, s, s).data;
+  const out = document.createElement('canvas');
+  out.width = out.height = s;
+  const octx = out.getContext('2d')!;
+  const img = octx.createImageData(s, s);
+  for (let i = 0; i < s * s; i++) {
+    const lum = (src[i * 4] + src[i * 4 + 1] + src[i * 4 + 2]) / 765;
+    const v = Math.round(255 * (1 - strength * (1 - lum)));
+    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v;
+    img.data[i * 4 + 3] = 255;
+  }
+  octx.putImageData(img, 0, 0);
+  return out;
+}
+
 const cache = new Map<MatKey, THREE.MeshStandardMaterial>();
 
 function build(key: MatKey): THREE.MeshStandardMaterial {
-  const S = 256;
+  const S = 512;   // procedural, so resolution costs load time only
   let base: HTMLCanvasElement;
   let rough = 0.9, metal = 0.0, color = 0xffffff;
 
@@ -133,13 +151,20 @@ function build(key: MatKey): THREE.MeshStandardMaterial {
   const map = new THREE.CanvasTexture(base);
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 8;
-  const nrm = new THREE.CanvasTexture(normalFrom(base, key === 'metal' ? 1.2 : 2.4));
+  map.anisotropy = 16;
+  const nrm = new THREE.CanvasTexture(normalFrom(base, key === 'metal' ? 1.6 : 3.0));
   nrm.wrapS = nrm.wrapT = THREE.RepeatWrapping;
+  nrm.anisotropy = 8;
+  // Subtle roughness break-up derived from the albedo. It has to stay close to
+  // white: roughnessMap *multiplies* material.roughness, so a dark map turns
+  // every wall glossy, which is what made flat surfaces look wet.
+  const rgh = new THREE.CanvasTexture(roughFrom(base, 0.22));
+  rgh.wrapS = rgh.wrapT = THREE.RepeatWrapping;
 
   const mat = new THREE.MeshStandardMaterial({
-    map, normalMap: nrm, color, roughness: rough, metalness: metal,
-    normalScale: new THREE.Vector2(0.7, 0.7),
+    map, normalMap: nrm, roughnessMap: rgh, color, roughness: rough, metalness: metal,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    envMapIntensity: 1.0,
   });
   return mat;
 }
@@ -152,7 +177,7 @@ export function material(key: MatKey = 'concrete') {
 
 export function disposeMaterials() {
   for (const m of cache.values()) {
-    m.map?.dispose(); m.normalMap?.dispose(); m.dispose();
+    m.map?.dispose(); m.normalMap?.dispose(); m.roughnessMap?.dispose(); m.dispose();
   }
   cache.clear();
 }

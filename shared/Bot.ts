@@ -5,6 +5,10 @@
  * difference is that its MoveInput comes from here instead of a keyboard.
  *
  * Bots are always labelled as bots in the scoreboard and over their heads.
+ *
+ * The brain is deliberately *limited*: it only knows what it can see, it
+ * remembers a target for a while after losing sight, and its aim drifts rather
+ * than snapping. An omniscient bot is both unfair and unfun.
  */
 import * as C from './constants.js';
 import type { CollisionWorld } from './collision.js';
@@ -13,8 +17,13 @@ import type { MoveInput } from './movement.js';
 export type BotTarget = {
   id: string;
   x: number; y: number; z: number;
+  vx: number; vz: number;
+  yaw: number;
+  hp: number;
   height: number;
   alive: boolean;
+  /** how many other bots are already hunting this player */
+  claims: number;
 };
 
 export type BotSelf = {
@@ -23,12 +32,16 @@ export type BotSelf = {
   onGround: boolean;
   speed: number;
   knives: number;
+  hp: number;
 };
 
 export type BotAction = {
   input: Omit<MoveInput, 'seq'>;
   melee: boolean;
   throw: boolean;
+  recall: boolean;
+  /** who the bot is hunting right now, so the room can spread bots out */
+  targetId: string | null;
 };
 
 export const BOT_NAMES = [
@@ -36,8 +49,23 @@ export const BOT_NAMES = [
   'Cinder', 'Vault', 'Pike', 'Ember',
 ];
 
+/** Named difficulty tiers; `skill` is 0..1 and scales every reflex below. */
+export const BOT_SKILLS = {
+  easy: 0.25,
+  normal: 0.55,
+  hard: 0.8,
+  elite: 1,
+} as const;
+export type BotSkillName = keyof typeof BOT_SKILLS;
+
 const TAU = Math.PI * 2;
 const wrap = (a: number) => { while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU; return a; };
+const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+
+/** Vision cone, in radians from the bot's facing. Bots cannot see behind them. */
+const VIEW_HALF = 1.45;          // ~83°, a touch wider than the player's FOV
+const MEMORY_TIME = 2.6;         // seconds a bot keeps chasing a target it lost
+const NOTICE_RANGE = 70;
 
 export class BotBrain {
   private yaw = Math.random() * TAU;
@@ -48,6 +76,7 @@ export class BotBrain {
   private strafeFor = 0;
   private jumpFor = 0;
   private slideFor = 0;
+  private slideCd = 0;
   private stuck = 0;
   private lastX = 0;
   private lastZ = 0;
@@ -55,109 +84,201 @@ export class BotBrain {
   private wander: { x: number; z: number } | null = null;
   private reaction = 0;
 
+  // aim drift: two slow oscillators, so error wanders like a hand instead of
+  // flickering a new random value every tick
+  private driftT = Math.random() * 10;
+  private driftPhase = [Math.random() * TAU, Math.random() * TAU, Math.random() * TAU, Math.random() * TAU];
+
+  // last known position of the current target, and how stale it is
+  private memX = 0;
+  private memZ = 0;
+  private memAge = Infinity;
+
+  // combat temperament, rolled once per bot so they do not all play alike
+  private aggression = 0.55 + Math.random() * 0.45;
+  private patience = 0.5 + Math.random() * 0.8;
+
   /** skill 0..1 — aim accuracy, reaction time, movement tricks */
   constructor(public skill: number, private wanderPoints: { x: number; z: number }[]) {}
 
-  private aimError() {
-    // degrees of error, shrinking with skill
-    const deg = 14 * (1 - this.skill) + 1.5;
-    return (Math.random() - 0.5) * deg * (Math.PI / 180);
+  /** The room calls this when something hurts the bot, so it can turn and fight. */
+  onDamaged(fromX: number, fromZ: number, attackerId: string | null, selfX: number, selfZ: number) {
+    if (attackerId && this.targetId !== attackerId) {
+      // being hit from off-screen is exactly when a human spins around
+      this.targetId = attackerId;
+      this.retarget = 0.8;
+      this.reaction = 0.22 * (1 - this.skill) + 0.05;
+    }
+    this.memX = fromX; this.memZ = fromZ; this.memAge = 0;
+    const want = Math.atan2(-(fromX - selfX), -(fromZ - selfZ));
+    // snap part of the way around immediately; the turn rate does the rest
+    this.yaw = wrap(this.yaw + wrap(want - this.yaw) * (0.35 + this.skill * 0.35));
+  }
+
+  /** Slow, continuous aim error in radians. Larger and slower for weak bots. */
+  private aimDrift(scale: number) {
+    const amp = (10 * (1 - this.skill) + 1.1) * (Math.PI / 180) * scale;
+    const t = this.driftT;
+    const rate = 1.1 + this.skill * 1.6;
+    return (Math.sin(t * rate + this.driftPhase[0]) * 0.6 +
+            Math.sin(t * rate * 2.7 + this.driftPhase[1]) * 0.4) * amp;
   }
 
   update(dt: number, self: BotSelf, targets: BotTarget[], world: CollisionWorld): BotAction {
+    this.driftT += dt;
     this.retarget -= dt;
     this.throwCd -= dt;
     this.strafeFor -= dt;
     this.jumpFor -= dt;
     this.slideFor -= dt;
+    this.slideCd -= dt;
     this.reaction -= dt;
+    this.memAge += dt;
 
     const eyeY = self.y + self.height - C.EYE_OFFSET;
-
-    // ---- pick a target ----
     const living = targets.filter((t) => t.alive);
-    if (this.retarget <= 0 || !living.some((t) => t.id === this.targetId)) {
-      this.retarget = 0.6;
+
+    // ---- pick a target from what it can actually perceive ----
+    const perceives = (t: BotTarget) => {
+      const d = Math.hypot(t.x - self.x, t.z - self.z);
+      if (d > NOTICE_RANGE) return false;
+      if (d > 3) {
+        // behind the bot? it has not seen you yet
+        const ang = Math.abs(wrap(Math.atan2(-(t.x - self.x), -(t.z - self.z)) - this.yaw));
+        if (ang > VIEW_HALF) return false;
+      }
+      return this.canSee(world, self.x, eyeY, self.z, t);
+    };
+
+    const current = living.find((t) => t.id === this.targetId) ?? null;
+    const currentVisible = current ? perceives(current) : false;
+    if (currentVisible) { this.memX = current!.x; this.memZ = current!.z; this.memAge = 0; }
+
+    const keepCurrent = current && (currentVisible || this.memAge < MEMORY_TIME * this.patience);
+    if (this.retarget <= 0 || !keepCurrent) {
+      this.retarget = 0.5;
       let best: BotTarget | null = null;
       let bestScore = -Infinity;
       for (const t of living) {
+        if (!perceives(t)) continue;
         const d = Math.hypot(t.x - self.x, t.z - self.z);
-        const visible = this.canSee(world, self.x, eyeY, self.z, t);
-        const score = (visible ? 40 : 0) - d;
+        // prefer close, wounded, and un-hunted players
+        const score = 60 - d - t.claims * 14 + (100 - t.hp) * 0.25;
         if (score > bestScore) { bestScore = score; best = t; }
       }
-      if (best && this.targetId !== best.id) this.reaction = 0.28 * (1 - this.skill) + 0.06;
-      this.targetId = best?.id ?? null;
+      if (best) {
+        if (this.targetId !== best.id) this.reaction = 0.3 * (1 - this.skill) + 0.05;
+        this.targetId = best.id;
+        this.memX = best.x; this.memZ = best.z; this.memAge = 0;
+      } else if (!keepCurrent) {
+        this.targetId = null;
+      }
     }
 
     const target = living.find((t) => t.id === this.targetId) ?? null;
+    const visible = target ? (target === current ? currentVisible : perceives(target)) : false;
 
     let wishYaw = this.yaw;
     let mz = 0, mx = 0, sprint = false, crouch = false, jump = false;
-    let melee = false, doThrow = false;
+    let melee = false, doThrow = false, recall = false;
 
     if (target) {
       this.wander = null;
-      const dx = target.x - self.x;
-      const dz = target.z - self.z;
+      // aim at the target when it can see it, at the remembered spot when it cannot
+      const aimX = visible ? target.x : this.memX;
+      const aimZ = visible ? target.z : this.memZ;
+      const dx = aimX - self.x;
+      const dz = aimZ - self.z;
       const dist = Math.hypot(dx, dz);
-      const aimY = target.y + target.height * 0.55;
-      const visible = this.canSee(world, self.x, eyeY, self.z, target);
+      const aimY = visible ? target.y + target.height * 0.55 : eyeY;
 
-      wishYaw = Math.atan2(-dx, -dz) + this.aimError();
-      const wantPitch = Math.atan2(aimY - eyeY, Math.max(dist, 0.2)) + this.aimError() * 0.5;
+      wishYaw = Math.atan2(-dx, -dz) + this.aimDrift(1);
+      const wantPitch = Math.atan2(aimY - eyeY, Math.max(dist, 0.2)) + this.aimDrift(0.45);
       this.pitch += wrap(wantPitch - this.pitch) * Math.min(1, dt * (5 + this.skill * 9));
 
       const engaged = this.reaction <= 0;
+      // is the target looking at us? facing away means a backstab is on
+      const behind = visible && Math.abs(wrap(target.yaw - Math.atan2(-(self.x - target.x), -(self.z - target.z)))) < 1.1;
+      const hurt = self.hp < 36 && visible;
 
       if (engaged) {
-        if (dist > 2.2) {
-          mz = 1;
-          sprint = dist > 6;
-          // slide to close long gaps, like a human would
-          if (dist > 9 && self.onGround && self.speed > C.WALK_SPEED * 0.9 && this.slideFor <= -2.5 && Math.random() < this.skill * 0.05) {
-            this.slideFor = 0.7;
-          }
-        } else {
-          // circle-strafe in knife range
-          mz = dist < 1.4 ? -0.4 : 0.2;
-          if (this.strafeFor <= 0) { this.strafe = Math.random() < 0.5 ? 1 : -1; this.strafeFor = 0.5 + Math.random(); }
+        if (hurt && dist < 7 && self.knives > 0) {
+          // break off, keep the knife up, throw from range instead of trading
+          mz = -1;
           mx = this.strafe;
+          sprint = true;
+        } else if (dist > 2.2) {
+          mz = 1;
+          sprint = dist > 5.5;
+          // slide to close long gaps, like a human would
+          if (dist > 9 && self.onGround && self.speed > C.WALK_SPEED * 0.9 && this.slideCd <= 0 &&
+              Math.random() < 0.6 * dt * (2 + this.skill * 6)) {
+            this.slideFor = 0.75;
+            this.slideCd = 2.4 - this.skill;
+          }
+          // slide-jump out of the slide to keep the momentum, the way players do
+          if (this.slideFor > 0 && this.slideFor < 0.12 && this.skill > 0.45) jump = true;
+        } else {
+          // circle-strafe in knife range; swing wider when going for the back
+          mz = dist < 1.3 ? -0.4 : 0.25;
+          if (this.strafeFor <= 0) {
+            this.strafe = behind ? this.strafe : (Math.random() < 0.5 ? 1 : -1);
+            this.strafeFor = 0.4 + Math.random() * this.patience;
+          }
+          mx = this.strafe * (behind ? 0.5 : 1);
         }
         if (this.slideFor > 0) crouch = true;
 
-        // melee when close and roughly on target
         const facing = Math.abs(wrap(Math.atan2(-dx, -dz) - this.yaw));
-        if (dist < C.MELEE_RANGE * 0.85 && facing < 0.5 && visible) melee = true;
+        // melee when close and roughly on target
+        if (visible && dist < C.MELEE_RANGE * 0.88 && facing < 0.55) melee = true;
 
-        // throw at mid range with a clear line
-        if (self.knives > 0 && visible && dist > 5 && dist < 26 && this.throwCd <= 0 && facing < 0.25) {
-          if (Math.random() < 0.3 + this.skill * 0.5) {
-            doThrow = true;
-            this.throwCd = 2.4 - this.skill * 1.2;
-          }
+        // throw at mid range with a clear line, leading a moving target
+        const throwOk = self.knives > 0 && visible && this.throwCd <= 0 &&
+                        dist > (hurt ? 3 : 5) && dist < 30 && facing < 0.3;
+        if (throwOk && Math.random() < (0.25 + this.skill * 0.55) * this.aggression) {
+          doThrow = true;
+          this.throwCd = 2.3 - this.skill * 1.1;
         }
 
-        // dodge jumps
-        if (dist < 9 && this.jumpFor <= -1.5 && Math.random() < this.skill * 0.03) this.jumpFor = 0.08;
+        // dodge jumps while duelling
+        if (dist < 9 && this.jumpFor <= -1.4 && Math.random() < dt * (0.6 + this.skill * 2.2)) this.jumpFor = 0.08;
       }
+
+      // a thrown knife is useless on the floor — call it back
+      if (self.knives === 0 && (dist > 4 || !visible)) recall = true;
     } else {
-      // ---- no target: patrol ----
+      // ---- nothing in sight: sweep toward the last contact, else patrol ----
       this.pitch += (0 - this.pitch) * Math.min(1, dt * 3);
-      if (!this.wander || Math.hypot(this.wander.x - self.x, this.wander.z - self.z) < 3) {
-        this.wander = this.wanderPoints.length
-          ? this.wanderPoints[Math.floor(Math.random() * this.wanderPoints.length)]
-          : { x: (Math.random() - 0.5) * 40, z: (Math.random() - 0.5) * 40 };
+      const chasing = this.memAge < MEMORY_TIME * this.patience &&
+                      Math.hypot(this.memX - self.x, this.memZ - self.z) > 2.5;
+      if (chasing) {
+        wishYaw = Math.atan2(-(this.memX - self.x), -(this.memZ - self.z));
+      } else {
+        if (!this.wander || Math.hypot(this.wander.x - self.x, this.wander.z - self.z) < 3) {
+          this.wander = this.wanderPoints.length
+            ? this.wanderPoints[Math.floor(Math.random() * this.wanderPoints.length)]
+            : { x: (Math.random() - 0.5) * 40, z: (Math.random() - 0.5) * 40 };
+        }
+        wishYaw = Math.atan2(-(this.wander.x - self.x), -(this.wander.z - self.z));
       }
-      wishYaw = Math.atan2(-(this.wander.x - self.x), -(this.wander.z - self.z));
       mz = 1;
       sprint = true;
+      if (self.knives === 0) recall = true;
     }
 
     // ---- turn toward the wish angle at a human-ish rate ----
     const turnRate = 4 + this.skill * 7;
     this.yaw += wrap(wishYaw - this.yaw) * Math.min(1, dt * turnRate);
     this.yaw = wrap(this.yaw);
+
+    // ---- do not walk off a ledge we cannot survive ----
+    if (mz > 0 && self.onGround && !this.safeAhead(world, self, this.yaw, mx)) {
+      mz = 0;
+      mx = this.strafe;
+      this.strafeFor = Math.max(this.strafeFor, 0.3);
+      crouch = false;
+    }
 
     // ---- unstick: jump and sidestep if we stop making progress ----
     const moved = Math.hypot(self.x - this.lastX, self.z - this.lastZ);
@@ -166,22 +287,35 @@ export class BotBrain {
     if (this.stuck > 0.25) {
       jump = true;
       mx = this.strafe;
-      if (this.stuck > 1.2) { this.strafe *= -1; this.stuck = 0; }
+      if (this.stuck > 1.2) { this.strafe *= -1; this.stuck = 0; this.wander = null; }
     }
     if (this.jumpFor > 0) jump = true;
 
     return {
       input: {
         dt,
-        mx: Math.max(-1, Math.min(1, mx)),
-        mz: Math.max(-1, Math.min(1, mz)),
+        mx: clamp(mx, -1, 1),
+        mz: clamp(mz, -1, 1),
         yaw: this.yaw,
-        pitch: Math.max(-1.4, Math.min(1.4, this.pitch)),
+        pitch: clamp(this.pitch, -1.4, 1.4),
         jump, sprint, crouch,
       },
       melee,
       throw: doThrow,
+      recall,
+      targetId: this.targetId,
     };
+  }
+
+  /** Is there floor a step ahead? Keeps bots from sprinting into pits. */
+  private safeAhead(world: CollisionWorld, self: BotSelf, yaw: number, mx: number) {
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    const ahead = 1.4;
+    const px = self.x + fx * ahead + rx * mx * 0.5;
+    const pz = self.z + fz * ahead + rz * mx * 0.5;
+    // a drop of more than ~4m is a pit, not a jump-down
+    return world.raycast(px, self.y + 0.4, pz, 0, -1, 0, 4.4) !== null;
   }
 
   private canSee(world: CollisionWorld, ox: number, oy: number, oz: number, t: BotTarget) {
